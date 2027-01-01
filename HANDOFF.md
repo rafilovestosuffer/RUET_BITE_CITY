@@ -115,3 +115,7 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   scan, which only a vision model can read; with a model it is RECOVERED). D5 was RELEASE_REFUSED before the source-of-money
   fix and is not re-run yet. In flight at 12:30: with-model regression of test-8, D5, D7, D3, D6 on the new code, same backend.
   The local backend on port 9000 must be restarted to run any of this session's code.
+- 12:38 vague-report session (DECISION_LOG D23): a theft message with no id and no amount is investigated from the caller's own records at
+  once; 19 tests in `backend/tests/test_vague_reports.py`. Replays R-65 to R-77 ran on throw-away backends (not in Postgres). Not
+  done: a run at 9 s per city minute, and the lifting of a freeze for the wrong payment in a live run (unit test only). The local
+  backend on port 9000 needs a restart to run this code.

@@ -288,13 +288,13 @@ async def _find_seeds(case: dict) -> None:
                       "but they are told nothing about the account."],
              banks=[tx.get("from_bank"), tx.get("to_bank")])
     await _weigh_leads(case)
+    await _settle_found(case)
     if transfers:
-        await _find_sibling_transfers(case)
-        return
-    if s.get("searched_own"):
+        if not _unconfirmed(s):
+            await _find_sibling_transfers(case)
         return
     amount = s.get("claimed_amount") or 0
-    if amount and s.get("caller_accounts"):
+    if amount and s.get("caller_accounts") and not s.get("searched_own"):
         s["searched_own"] = True
         since = (datetime.fromisoformat(city_now(case["run_key"])) - timedelta(hours=48)).isoformat(timespec="seconds")
         hits = []
@@ -312,6 +312,132 @@ async def _find_seeds(case: dict) -> None:
             step(case["run_key"], case["case_id"], "Several transfers fit the caller's description", ", ".join(hits),
                  reasons=["We do not guess between them; the caller is asked for the transfer id."], unsure=["which transfer is meant"],
                  banks=case["banks"])
+    if not transfers:
+        await _look_in_own_records(case)
+
+
+LOOK_BACK = timedelta(hours=48)      # how far back a caller's own records are searched for the payment they mean
+ONE_THEFT = timedelta(hours=1)       # payments from one account this close together are taken as one theft
+
+
+def _unconfirmed(s: dict) -> bool:
+    """True while the reported transfer is one WE found in the caller's records and the caller has not yet borne it out."""
+    return bool(s.get("found_refs")) and not s.get("found_confirmed")
+
+
+async def _look_in_own_records(case: dict) -> None:
+    """The caller says money is gone but names no transfer we can use: look for it in their own records at once.
+
+    Asking takes up to 5 city minutes a question and a cash-out takes 3, so the look comes first and the question runs beside it.
+    What we look for is a payment of the last two days to an account this customer had never paid. An honest, established
+    receiver is left out. All that is left, if it went out within one hour, is taken as the reported theft; of payments further
+    apart only those whose receiver shows two warning signs. The find is a lead until the caller bears it out
+    (`_settle_found`): till then only an account with two warning signs is frozen, any other one is watched.
+    """
+    s, run_key, run_id = case["state"], case["run_key"], _run_id(case["run_key"])
+    if s.get("speaks_for_someone_else") or s.get("story") in NOT_THEFT or case["status"] != "OPEN" or minutes_left(run_key) <= 3:
+        return
+    now = city_now(run_key)
+    found: list[tuple[dict, dict]] = []
+    for account in s.get("caller_accounts", []):
+        history = await city.account_transfers(run_id, account)
+        for t in history:
+            at, other = datetime.fromisoformat(t["at"]), t.get("other")
+            paid_before = any(x.get("other") == other and datetime.fromisoformat(x["at"]) < at - timedelta(minutes=30) for x in history)
+            if t["dir"] != "OUT" or other in (None, "CASH") or t["amount"] < 1000 or paid_before or datetime.fromisoformat(now) - at > LOOK_BACK:
+                continue
+            if len(found) >= 6 or other in s["caller_accounts"]:
+                continue
+            tx = await city.transfer(run_id, t["ref"])
+            first = (await trace(city, run_id, [tx]))[other] if tx else None
+            if first:
+                usual = usual_activity(policy_for(first.bank, now[:10], run_key, set()), first.info.get("type", ""))
+                found.append((tx, assess(first, usual, now)))
+    for other_case in db.rows("SELECT case_id, state FROM cases WHERE run_key=? AND kind='THEFT' AND case_id<>?", (run_key, case["case_id"])):
+        if set(db.loads(other_case["state"], {}).get("transfers", {})) & {tx["ref"] for tx, _ in found}:
+            s["covered_by"] = other_case["case_id"]      # the payment already has its case: nothing is done twice
+            return
+    open_to_doubt = [(tx, j) for tx, j in found if j["verdict"] != "HONEST"]
+    times = [datetime.fromisoformat(tx["at"]) for tx, _ in open_to_doubt]
+    together = bool(times) and max(times) - min(times) <= ONE_THEFT and len({tx["from_account"] for tx, _ in open_to_doubt}) == 1
+    chosen = [tx for tx, j in open_to_doubt if together or j["verdict"] == "SUSPECT"]
+    seen = f"{sorted(tx['ref'] for tx, _ in found)}:{len(chosen)}"
+    if s.get("looked") == seen:
+        return
+    s["looked"] = seen
+    listed = [f"{tx['ref']}: {tx['amount']:,} Tk at {tx['at'][11:16]} to an account never paid before; "
+              + (f"{len(j['suspicious'])} warning sign(s)" if j["verdict"] != "HONEST" else "an honest, established receiver") for tx, j in found]
+    rule = "Looked for: payments of the last two days to accounts this customer had never paid. The records decide, not the caller's words."
+    if not chosen:
+        step(run_key, case["case_id"], "Searched the caller's own records for the payment they mean",
+             f"{len(found)} payment(s) to new receivers, none can be singled out" if found else "no payment to a new receiver in the last two days",
+             reasons=[rule] + listed + ["Nothing is frozen on a guess; the caller is asked, and the records are searched again while we wait."],
+             unsure=["which payment the caller means"], banks=case["banks"])
+        return
+    for tx in chosen:
+        s["transfers"][tx["ref"]] = tx
+    s["found_refs"], s["caller_owns"] = [tx["ref"] for tx in chosen], True
+    step(run_key, case["case_id"], "Found the payment in the caller's own records", ", ".join(f"{tx['ref']} ({tx['amount']:,} Tk)" for tx in chosen),
+         reasons=["The caller named no transfer we could use. A question takes minutes, and stolen money can be gone in three, so their records were searched first.", rule]
+         + listed + ["Until the caller bears it out, only an account with two warning signs is frozen; any other is watched."],
+         evidence=s["found_refs"], unsure=["the caller has not named this payment; we found it"],
+         banks=case["banks"] + [b for tx in chosen for b in (tx.get("from_bank"), tx.get("to_bank")) if b and b != "CASH"])
+    await _settle_found(case)
+
+
+async def _settle_found(case: dict) -> None:
+    """Compare a payment we found ourselves with what the caller has told us since, and keep, confirm or drop it."""
+    s, run_key = case["state"], case["run_key"]
+    if not _unconfirmed(s):
+        return
+    transfers, found, amount = s["transfers"], s["found_refs"], s.get("claimed_amount") or 0
+    told = set(s.get("claimed_refs", [])) | {r for x in s.get("statements", []) + s.get("files", []) for r in (x.get("read") or {}).get("transfer_refs", [])}
+    total = sum(transfers[r]["amount"] for r in found)
+    close_enough = bool(amount) and abs(amount - total) <= 0.05 * total      # people round: "35 hajar" for 34,850
+    if amount and not close_enough and not told & set(transfers) and s.get("found_amount") != amount:
+        s["found_amount"] = amount       # the caller gives another amount: does exactly one other payment of theirs fit it?
+        since = (datetime.fromisoformat(city_now(run_key)) - LOOK_BACK).isoformat(timespec="seconds")
+        fits = [t["ref"] for a in s.get("caller_accounts", []) for t in await city.account_transfers(_run_id(run_key), a, since)
+                if t["dir"] == "OUT" and t["amount"] == amount]
+        tx = await city.transfer(_run_id(run_key), fits[0]) if len(fits) == 1 else None
+        if tx:
+            transfers[tx["ref"]] = tx
+            s.setdefault("claimed_refs", []).append(tx["ref"])
+            told.add(tx["ref"])
+    named = [transfers[r] for r in s.get("claimed_refs", []) if r in transfers]
+    asked = s.get("asked", {})
+    why = ""
+    if named and not told & set(found):
+        # they mean another payment: ours stays only if it left the same account within the hour of it
+        dropped = [r for r in found if not any(transfers[r]["from_account"] == t["from_account"] and abs(
+            datetime.fromisoformat(transfers[r]["at"]) - datetime.fromisoformat(t["at"])) <= ONE_THEFT for t in named)]
+        for ref in dropped:
+            transfers.pop(ref)
+        s["found_dropped"] = s.get("found_dropped", []) + dropped
+        why = "The caller named another payment" + (f"; {', '.join(dropped)} is no longer part of this case, and a freeze made for it is lifted." if dropped
+                                                     else " from the same account within the hour, so both are followed.")
+    elif told & set(found):
+        why = "The caller named the same payment."
+    elif close_enough:
+        why = f"The amount the caller gives, {amount:,} Tk, " + ("is exactly what we found." if amount == total else f"fits the {total:,} Tk we found.")
+    elif (not amount and all(asked.get(k) in ("NONE", "LATER", "AVAILABLE") for k in ("TRANSACTION_ID", "AMOUNT_AND_TIME"))
+          and any(x.get("info") == "HOW_IT_HAPPENED" and (x.get("read") or {}).get("story") in THEFT_STORY for x in s.get("statements", []))):
+        why = "The caller has no id or amount, but describes a theft in their own words, and no other payment in their records fits."
+    if why:
+        s["found_confirmed"] = why
+        step(run_key, case["case_id"], "Checked the payment we found against the caller's answer", "settled", reasons=[why],
+             evidence=list(transfers), banks=case["banks"])
+
+
+async def _lift_strays(case: dict, holdings: dict[str, Holding]) -> bool:
+    """After the caller named another payment: ask the banks to lift freezes made for the one we had found. True while one is open."""
+    s = case["state"]
+    if not s.get("found_dropped"):
+        return False
+    live = db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (case["run_key"], case["case_id"]))
+    strays = [f for f in live if f["account_id"] not in holdings]
+    s["strays"] = sorted({*s.get("strays", []), *(f["freeze_id"] for f in strays)})
+    return bool(strays) and await _undo_freezes(case, strays, "The customer named another payment as the theft; this one is not reported as stolen.") is None
 
 
 async def _weigh_leads(case: dict) -> None:
@@ -420,7 +546,8 @@ async def _find_sibling_transfers(case: dict) -> None:
         s["siblings"] = "done"
 
 
-async def _undo_freezes(case: dict, ours: list[dict]) -> list[dict] | None:
+async def _undo_freezes(case: dict, ours: list[dict],
+                        reason: str = "The caller's own statement describes a dispute or a mistake, not a theft.") -> list[dict] | None:
     """Ask the banks to lift freezes of ours that are no longer justified, one reversal per freeze, tracked by freeze id.
 
     Returns None while a bank has still to answer, else the freezes the banks REFUSED to lift (empty when all are lifted).
@@ -439,7 +566,7 @@ async def _undo_freezes(case: dict, ours: list[dict]) -> list[dict] | None:
         if u["status"] == "REFUSED" and (u["tries"] >= 2 or evidence == u["sent"]):
             stuck.append(f)      # nothing new to show the bank
             continue
-        body = {"freeze_id": f["freeze_id"], "reason": "The caller's own statement describes a dispute or a mistake, not a theft.", "evidence": evidence}
+        body = {"freeze_id": f["freeze_id"], "reason": reason, "evidence": evidence}
         key = f"undo:{f['freeze_id']}:{u['tries']}"
         if await issue(case, "RELEASE_FREEZE", body, key, "lift our own freeze", [f["bank"]]):
             u.update(status="PENDING", tries=u["tries"] + 1, sent=evidence)
@@ -457,6 +584,8 @@ async def _undo_freezes(case: dict, ours: list[dict]) -> list[dict] | None:
 def _same_theft_elsewhere(case: dict) -> dict | None:
     """Another case of this run about the same theft: the amount this caller reports, for a person this caller names."""
     s = case["state"]
+    if s.get("covered_by"):
+        return _case_row(case["run_key"], s["covered_by"])
     amount = s.get("claimed_amount") or 0
     names = {t for n in (s.get("caller_name", ""), s.get("named_victim", "")) for t in n.lower().replace(".", " ").split() if len(t) >= 3}
     if not amount or not names:
@@ -467,6 +596,10 @@ def _same_theft_elsewhere(case: dict) -> dict | None:
         if o.get("transfers") and amount in ({o.get("stolen")} | {t["amount"] for t in o["transfers"].values()}) and names & theirs:
             return other
     return None
+
+
+def _case_row(run_key: str, case_id: str) -> dict | None:
+    return db.row("SELECT case_id, state FROM cases WHERE run_key=? AND case_id=?", (run_key, case_id))
 
 
 def _covered(case: dict, account: str) -> int:
@@ -552,6 +685,9 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                                       + judged["honest"] + [f"Against it, and outweighed: {x}" for x in judged["suspicious"]])
     elif judged["verdict"] == "SUSPECT":
         decision, why = "FREEZE", judged["suspicious"]
+    elif h.hop == 1 and _unconfirmed(s):
+        decision, why = "WATCH", ["We found this payment in the caller's own records; the caller has not named it yet, and the account shows fewer than two warning signs.",
+                                  "It is watched from now on and the caller is asked: it is frozen as soon as they bear it out or a second sign appears."] + judged["suspicious"]
     elif h.hop == 1 and story in THEFT_STORY:
         # the first account: the transfer is real, the story is one of theft, and the receiver does not look honest
         decision, why = "FREEZE", ["The reported transfer exists in the bank records and reached this account.",
@@ -718,7 +854,7 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
     """Make temporary and under-review freezes permanent when their proof is complete."""
     run_key, case_id, s = case["run_key"], case["case_id"], case["state"]
     for f in db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (run_key, case_id)):
-        if f["kind"] == "PERMANENT" and f["status"] != "UNDER_REVIEW":
+        if (f["kind"] == "PERMANENT" and f["status"] != "UNDER_REVIEW") or f["freeze_id"] in s.get("strays", []):
             continue
         memo = s.setdefault("accounts", {}).setdefault(f["account_id"], {"lessons": [], "barred": [], "said": ""})
         policy = policy_for(f["bank"], now[:10], run_key, set(memo["barred"]))
@@ -822,7 +958,8 @@ def _snapshot(case: dict, holdings: dict[str, Holding]) -> None:
 
 def _totals(case: dict) -> tuple[int, int, int]:
     """(permanently frozen, temporarily held, lost to cash) for this case."""
-    rows = db.rows("SELECT kind, status, amount FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))
+    rows = [f for f in db.rows("SELECT freeze_id, kind, status, amount FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))
+            if f["freeze_id"] not in case["state"].get("strays", [])]
     permanent = sum(r["amount"] for r in rows if r["kind"] == "PERMANENT" and r["status"] == "ACTIVE")   # STARTING is accepted, not yet holding
     temporary = sum(r["amount"] for r in rows if r["status"] in LIVE) - permanent
     cash = sum(n.get("cash_out", 0) for n in case["state"].get("map", {}).get("nodes", []))
@@ -909,13 +1046,14 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         return
 
     if not s.get("transfers"):
-        if not closing:
+        if not closing and not s.get("covered_by"):
             await ask(case, "TRANSACTION_ID", "No transfer could be identified from the message.")
             if s.get("asked", {}).get("TRANSACTION_ID") in ("NONE", "LATER"):
                 await ask(case, "AMOUNT_AND_TIME", "The caller has no transfer id; amount and time let us find it in their records.")
         twin = _same_theft_elsewhere(case)
         if twin:
-            await close(case, "DUPLICATE", [f"Case {twin['case_id']} already covers this theft: the same amount, reported for the same person.",
+            await close(case, "DUPLICATE", [f"Case {twin['case_id']} already covers this theft: " + ("the payment found in this customer's records is the one it follows."
+                                            if s.get("covered_by") else "the same amount, reported for the same person."),
                                             "Nothing is done twice for the same money; that case carries the investigation."],
                         evidence=list(db.loads(twin["state"], {}).get("transfers", {})))
             return
@@ -962,6 +1100,11 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
              reasons=["Rule used: stolen money rests in an account while the balance can hold it, and leaves with the transfer that takes the balance below it.",
                       "Only the stolen amount is followed, never the whole balance."],
              evidence=[e for h in holdings.values() for e in h.inflows], banks=[h.bank for h in holdings.values()])
+    strays_open = await _lift_strays(case, holdings)
+    if not closing and _unconfirmed(s):
+        await ask(case, "TRANSACTION_ID", "We found a payment in the caller's own records; their answer confirms it or corrects us.")
+        if s.get("asked", {}).get("TRANSACTION_ID") in ("NONE", "LATER") and not s.get("claimed_amount"):
+            await ask(case, "AMOUNT_AND_TIME", "The caller has no transfer id; the amount and time confirm the payment we found, or correct us.")
     if not closing:
         await ask(case, "HOW_IT_HAPPENED", "The caller's own account of what happened is needed as a statement and to tell theft from a quarrel.")
     for h in sorted(holdings.values(), key=lambda x: x.hop):
@@ -980,7 +1123,7 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
                 unsure=1 if any(a.get("unsure") for a in s.get("accounts", {}).values()) else 0)
     waiting = [a for a in open_actions(case) if a["type"] not in ("WATCH_ACCOUNT", "LIST_REQUESTS")]
     unresolved = sum(max(n["resting"] - n["frozen"], 0) for n in s["map"]["nodes"] if n.get("decision") in ("FREEZE", "WATCH"))
-    settled = not waiting and temporary == 0 and unresolved == 0
+    settled = not waiting and temporary == 0 and unresolved == 0 and not strays_open
     first_hop_honest = all(n.get("decision") == "NO_FREEZE" for n in s["map"]["nodes"] if n["hop"] == 1) and bool(s["map"]["nodes"])
     if first_hop_honest and not waiting and permanent == 0 and temporary == 0:
         paid_before = any(text.startswith(("the sender had paid", "the sender and this account dealt"))
@@ -1194,6 +1337,8 @@ async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] 
     evidence = evidence or _all_evidence(case)
     # honesty when unsure: everything the engine was not certain about goes into the closing record
     noted = [u for memo in case["state"].get("accounts", {}).values() for u in memo.get("unsure", [])]
+    if _unconfirmed(case["state"]):
+        noted.append("the caller never named the payment; it was found in their own records")
     unsure = list(dict.fromkeys((unsure or []) + noted))
     # near the end of a run a slow model call could cost the close itself: then the text comes from a fixed template
     to_caller, to_bank = await explain.closing_texts(case, outcome, reasons, unsure, use_model=minutes_left(run_key) > 3.0)

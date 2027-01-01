@@ -119,3 +119,16 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   confirmed first is not recorded as a failure. (5) With no model, a question is answered from the bank's own notice or
   the document about the same subject (its prepared summary), the customer's own balance by code, and never invented.
   Evidence: `backend/tests/test_ported.py` (61 unit tests pass in the repository).
+- D23 12:38 (locked, Rafi's request) A report that names no transfer and no usable amount ("There is some unwanted transaction from my
+  account", "আমার account থেকে কিছু জিনিস চুরি হয়েছে") now starts the investigation itself: the caller's own records are searched at
+  once (`engine._look_in_own_records`) for payments of the last 48 hours to accounts they had never paid, leaving out honest,
+  established receivers. The find is a lead: two warning signs on the receiver = freeze at once, fewer = watch; the caller's id,
+  amount (within 5%) or own statement confirms it, and a different id drops it and lifts a freeze made for it. Why: before, nothing
+  was looked up until the caller answered (5 city minutes a question; a cash-out takes 3). Measured on the 24 distinct practice
+  messages: the search finds exactly the stolen transfers for every victim writing about their own account and nothing for anyone
+  else; 6 of those 11 payments show fewer than two signs at first, which is why a find alone does not freeze. Also: the keyword
+  reader understands such messages with no model (it answered "thank you" before), and the model's instructions count an unknown
+  payment or an unexplained drop in balance as a theft report. Rejected: opening cases with no message at all (the city opens a case only for a message, `message_ids` has at
+  least one); freezing every find at once. Evidence (2 s per city minute, theft texts replaced by the two sentences, id and files
+  removed): first freeze request D1 1 minute after the case opened (6 before), D9 1 and 8 (6 and 14 before), D8 and D2 RECOVERED,
+  D1 and D2 in Bangla with no model RECOVERED; unchanged problems D6 RECOVERED, D3 REJECTED. `backend/tests/test_vague_reports.py`.
