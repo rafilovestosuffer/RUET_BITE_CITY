@@ -108,3 +108,10 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   39f2970: 5 and 8 cases, all closed, 16 watches in R-59 with no unwatched minute between a watch and its renewal. Also: the reply
   language follows the letters the caller wrote in (`understand.read_message`; a Banglish message had been labelled "bn" in 3
   runs of 8). 61 unit tests pass. Checked in the stored records: 22 distinct test messages, 192 of 192 read by the model.
+- 12:30 comparison session, third pass (DECISION_LOG D22): fixes from a judge-style review of the records R-51/R-44/R-48
+  (texts to callers, reasons, SIM note), no-model answers to questions, the owner's source of money read from plain words.
+  No-model replays on the throw-away backend (SQLite, port 9001): D12 RECOVERED, D7 RECOVERED + RELEASE_REFUSED, D8 RECOVERED
+  50,000, D9 PARTIAL 43,692 of 60,000, D3 REJECTED: the same outcomes as with the model. D6 PARTIAL (the police report is a
+  scan, which only a vision model can read; with a model it is RECOVERED). D5 was RELEASE_REFUSED before the source-of-money
+  fix and is not re-run yet. In flight at 12:30: with-model regression of test-8, D5, D7, D3, D6 on the new code, same backend.
+  The local backend on port 9000 must be restarted to run any of this session's code.

@@ -106,3 +106,16 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   the caller wrote to; (6) the front-end file route serves only files inside the front-end folder (an encoded `..` path could
   read any file of the service: found and closed at 12:02, commit 75ec9de). Rejected for now: starting new freezes later than
   9 city minutes before the end (the closing sweep is verified as it is). Evidence: tests in `backend/tests/test_ported.py`.
+- D22 12:30 (locked) After a second independent review, this time of the run records as a judge reads them (R-51, R-44, R-48;
+  no wrong outcome or freeze decision was found): (1) closing texts in Bangla and Banglish are built by code from fixed
+  sentences plus one sentence with the figures of the money breakdown; the model writes only English closings. Why: the
+  model's Banglish in the records was garbled ("teler ghotonay", "bhalo bhabe frozen") and invented reasons. Rejected: a
+  second model pass to check the text (time and cost, and still not exact). (2) What the caller is told to do next follows
+  the kind of case: only a theft report gets "file a police report"; the owner of a frozen account gets what proof would
+  change the decision; a release is never called a refund. (3) A recent SIM change is a note in the record and never a
+  counted sign (City Notice 2 s.4): before, two signs plus a SIM change could outweigh an honest history. (4) Reasons
+  say what decided the step: the document that will really be used while a freeze waits, what spoke against an honest
+  receiver, what the owner really said in a refused release, and a renewal the bank refuses because the freeze was
+  confirmed first is not recorded as a failure. (5) With no model, a question is answered from the bank's own notice or
+  the document about the same subject (its prepared summary), the customer's own balance by code, and never invented.
+  Evidence: `backend/tests/test_ported.py` (61 unit tests pass in the repository).
