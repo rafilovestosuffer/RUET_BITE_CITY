@@ -140,6 +140,26 @@ async def read_statement(asked: str, text: str, ctx: dict) -> dict:
     return found
 
 
+_POLICE = re.compile(r"police|thana|general diary|\bgd\b|থানা|জিডি|পুলিশ", re.IGNORECASE)
+_MONEY = re.compile(r"(?:tk\.?|taka|bdt|৳)\s*(\d[\d,]{2,})|(\d[\d,]{2,})\s*(?:tk|taka|bdt|টাকা|/-)", re.IGNORECASE)
+
+
+def file_by_patterns(text: str) -> dict:
+    """Read a file's text layer without a model: its kind from plain words, every transfer id, and the largest Taka amount.
+
+    A scan has no text and stays unread. What is found here is still only a claim: `engine.judge_file` uses a file as
+    evidence only when the transfer it names and its amount agree with the bank records.
+    """
+    plain = (text or "").translate(_BN_DIGITS)
+    amounts = [int(x.replace(",", "")) for m in _MONEY.finditer(plain) for x in m.groups() if x and x.replace(",", "")]
+    police = bool(_POLICE.search(plain))
+    return {"kind": "POLICE_REPORT" if police else "OTHER", "transfer_refs": sorted(set(_TX.findall(plain))), "accounts": _ACCOUNT.findall(plain),
+            "amount": max(amounts) if amounts else 0, "date": "", "by": "rules", "unread": not plain.strip(),
+            "summary": ("No model answered; read by patterns: " + ("a police report" if police else "a document")
+                        + (f" naming {', '.join(sorted(set(_TX.findall(plain))))}" if _TX.search(plain) else "")
+                        + (f", {max(amounts):,} Tk." if amounts else ".")) if plain.strip() else "A scan that could not be read without a model."}
+
+
 async def read_file(pdf: bytes, ctx: dict) -> dict:
     """Read a caller's PDF. A text layer is read directly; a scan goes to the vision model."""
     text, images = pdf_to_text_or_images(pdf)
@@ -149,7 +169,6 @@ async def read_file(pdf: bytes, ctx: dict) -> dict:
         user = [{"type": "text", "text": "Scanned pages follow."}] + [image_part(png) for png in images]
     found = await ask_json("read_file", FILE_SYSTEM, user, FILE_SCHEMA, ctx=ctx, max_tokens=400)
     if found is None:
-        return {"kind": "OTHER", "transfer_refs": _TX.findall(text), "accounts": _ACCOUNT.findall(text), "amount": 0,
-                "date": "", "summary": "File could not be read by a model.", "by": "rules", "unread": not text}
+        return file_by_patterns(text)
     found["transfer_refs"] = sorted(set(found.get("transfer_refs", [])) | set(_TX.findall(text)))
     return found

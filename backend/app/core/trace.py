@@ -14,6 +14,25 @@ from ..config import bank_of_account
 
 MAX_ACCOUNTS = 24
 LIVE = ("STARTING", "ACTIVE", "UNDER_REVIEW")
+# A stable name for each sign, so two accounts can be compared whatever the figures in the sentence are.
+SIGN_CODES = (("left within", "MOVED_ON_FAST"), ("this month it received", "UNUSUAL_MONTH"), ("above the usual largest payment", "ABOVE_USUAL_PAYMENT"),
+              ("never paid it before", "SEVERAL_STRANGERS"), ("sim on the account", "SIM_CHANGED"), ("days old", "NEW_ACCOUNT"),
+              ("other reported theft", "OTHER_VICTIMS"), ("pass-through account", "PAID_BY_SUSPECT"), ("the sender had paid", "KNOWN_SENDER"),
+              ("dealt once before", "DEALT_ONCE"), ("matches its earlier months", "USUAL_MONTH"), ("steady history", "ESTABLISHED"),
+              ("stayed in the account", "MONEY_STAYED"))
+SIMILAR_ENOUGH = 0.6
+
+
+def sign_codes(judged: dict) -> list[str]:
+    """The names of the signs, for and against, that an assessment found."""
+    texts = [*judged.get("suspicious", []), *judged.get("honest", [])]
+    return sorted({next((code for key, code in SIGN_CODES if key in text.lower()), text[:24]) for text in texts})
+
+
+def alike(signs_a: list[str], signs_b: list[str]) -> float:
+    """Share of signs two accounts have in common (1.0 when neither shows any)."""
+    a, b = set(signs_a), set(signs_b)
+    return len(a & b) / len(a | b) if a | b else 1.0
 
 
 @dataclass

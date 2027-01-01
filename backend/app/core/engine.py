@@ -16,7 +16,7 @@ from ..store import db
 from . import explain
 from .records import city_now, failure, load_case, save_case, step
 from .rules import ACCOUNT_CHECK, APPROVAL, POLICE_REPORT, STATEMENT, TRACE, plan_freeze, policy_for, usual_activity
-from .trace import LIVE, Holding, assess, trace
+from .trace import LIVE, SIMILAR_ENOUGH, Holding, alike, assess, sign_codes, trace
 from .understand import read_file, read_statement
 
 log = logging.getLogger("engine")
@@ -213,7 +213,9 @@ async def take_in_file(case: dict, att: dict) -> None:
     step(case["run_key"], case["case_id"], f"Read the file {att.get('name', att['id'])}", f"{verdict.replace('_', ' ').lower()}: {read.get('summary', '')}",
          evidence=[att["id"]] if verdict == "VERIFIED" else [],
          reasons=[f"Kind of file: {str(read.get('kind')).replace('_', ' ').lower()}.", why],
-         unsure=["the file could not be read"] if verdict == "UNREADABLE" else [], banks=case["banks"], detail={"read": read, "status": verdict})
+         unsure=["the file could not be read"] if verdict == "UNREADABLE"
+         else ["the file was read by patterns because no model answered"] if read.get("by") == "rules" else [],
+         banks=case["banks"], detail={"read": read, "status": verdict})
 
 
 def _add_lead(s: dict, ref: str, source: str) -> None:
@@ -442,6 +444,19 @@ def _covered(case: dict, account: str) -> int:
     return sum(f["amount"] for f in live) + sum(b.get("amount", 0) for b in pending if b.get("account_id") == account)
 
 
+def _similar_correction(bank: str, pattern: str, signs: list[str], run_key: str, case_id: str) -> dict | None:
+    """The newest officer correction that fits this account: same bank, account type, verdict and decision, and at least
+    60% of the same signs as the account the officer corrected. A correction about a different situation is left alone."""
+    for fix in db.rows("SELECT * FROM corrections WHERE bank=? AND pattern=? ORDER BY id DESC LIMIT 20", (bank, pattern)):
+        if fix["run_key"] == run_key and fix["case_id"] == case_id:
+            continue
+        corrected = db.loads((db.row("SELECT detail FROM case_steps WHERE id=?", (fix["step_id"],)) or {}).get("detail"), {})
+        share = alike(signs, corrected.get("signs") or sign_codes(corrected.get("signals") or {}))
+        if share >= SIMILAR_ENOUGH:
+            return {**fix, "alike": share}
+    return None
+
+
 def _requests_sent(case: dict, account: str) -> int:
     found = db.rows("SELECT body FROM actions WHERE run_key=? AND case_id=? AND type='REQUEST_FREEZE'", (case["run_key"], case["case_id"]))
     return sum(1 for a in found if db.loads(a["body"], {}).get("account_id") == account)
@@ -488,13 +503,15 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         decision = "WATCH"
         why = ["A later account needs two warning signs before its money is frozen (one sign proves nothing, City Notice 3)."] + judged["suspicious"]
     pattern = f"{decision}|{h.bank}|{(kind or '?').upper()}|{judged['verdict']}"
-    fix = db.row("SELECT * FROM corrections WHERE bank=? AND pattern=? ORDER BY id DESC LIMIT 1", (h.bank, pattern))
-    if fix and not (fix["run_key"] == run_key and fix["case_id"] == case_id):
+    signs = sign_codes(judged)
+    fix = _similar_correction(h.bank, pattern, signs, run_key, case_id)
+    if fix:
         # bounded: a correction can stop a freeze, but it can start one only where the account itself shows a warning sign;
         # an honest-looking account with none is watched more closely instead, and every request still passes the bank-rule check
         # A correction changes how careful we are, never the evidence: it can turn an uncertain freeze into a watch, and it can
         # make us ask and watch where we had let an account go. It never starts a freeze and never overrides a clear verdict.
-        note = f"Officer correction #{fix['id']} applied ({fix['reason_code'].replace('_', ' ').lower()}: {fix['note']}). "
+        note = (f"Officer correction #{fix['id']} applied ({fix['reason_code'].replace('_', ' ').lower()}: {fix['note']}); "
+                f"this account shows {round(100 * fix['alike'])}% of the signs of the account the officer corrected. ")
         if fix["reason_code"] in ("HONEST_RECEIVER", "NOT_A_THEFT") and decision == "FREEZE" and judged["verdict"] != "SUSPECT":
             why, decision = [note + "Decision changed from FREEZE to WATCH: the evidence here is not strong enough to set the officer's judgement aside."] + why, "WATCH"
             memo["correction"] = fix["id"]
@@ -532,7 +549,8 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                  {"NO_FREEZE": "not frozen", "WATCH": "watched, not frozen", "FREEZE": "nothing left to freeze here"}[decision]
                  if not (decision == "FREEZE" and closing and want > 0) else "too late in the run to start a freeze",
                  reasons=why, evidence=list(h.inflows) + [h.account_id], unsure=unsure, banks=[h.bank],
-                 detail={"received": h.received, "resting": h.resting, "moved": h.moved, "cash_out": h.cash_out, "signals": judged, "pattern": pattern})
+                 detail={"received": h.received, "resting": h.resting, "moved": h.moved, "cash_out": h.cash_out, "signals": judged, "pattern": pattern,
+                         "signs": signs})
         return memo
 
     have = {TRACE}
@@ -608,7 +626,7 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                             f"Rule: {plan.why}; it asks for {', '.join(n.replace('_', ' ').lower() for n in plan.needs)}."
                             + (f" Channel {plan.channel} because of the hour." if plan.channel else "")],
              evidence=evidence, basis=plan.basis, unsure=unsure, banks=[h.bank],
-             detail={"signals": judged, "pattern": pattern, "plan": {"kind": plan.kind, "parts": plan.parts, "channel": plan.channel}})
+             detail={"signals": judged, "pattern": pattern, "signs": signs, "plan": {"kind": plan.kind, "parts": plan.parts, "channel": plan.channel}})
     return memo
 
 

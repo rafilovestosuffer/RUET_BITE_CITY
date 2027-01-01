@@ -26,6 +26,7 @@ log = logging.getLogger("outbox")
 OVER = ("CASE_CLOSED", "RUN_FINISHED", "RUN_NOT_FOUND")   # nothing can be delivered after these
 GRACE_MINUTES = 2          # how long a result may be late (city minutes) before we go and read it,
 GRACE_SECONDS = 20         # and never sooner than this in real time: on a fast test clock its event is still on its way
+FIRST = {"REQUEST_FREEZE": 0, "CONFIRM_FREEZE": 0, "RELEASE_FREEZE": 1, "ESCALATE": 1, "WATCH_ACCOUNT": 3}
 _running: set[str] = set()
 _not_before: dict[str, float] = {}   # action key -> real time of its next attempt
 
@@ -57,8 +58,9 @@ async def deliver(run_key: str) -> list[str]:
     delivered: list[str] = []
     try:
         last_call = engine.minutes_left(run_key) <= 1.5
-        rows = db.rows("SELECT idem, case_id FROM actions WHERE run_key=? AND status IN ('RETRY','PLANNED') AND created < ?",
+        rows = db.rows("SELECT idem, case_id, type FROM actions WHERE run_key=? AND status IN ('RETRY','PLANNED') AND created < ?",
                        (run_key, db.now() - 2))
+        rows.sort(key=lambda r: FIRST.get(r["type"], 2))     # when several wait for a bank: what holds money first, watching last
         for row in rows:
             if time.time() < _not_before.get(row["idem"], 0) and not last_call:
                 continue

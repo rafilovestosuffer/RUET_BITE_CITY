@@ -46,3 +46,17 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   Rejected: a fixed number of tries; retrying inside `advance`. See docs/DECISIONS.md R1-R6.
 - D15 11:08 (provisional) An outage drill in the admin panel (one bank unreachable for at most 90 s, on our side only) so the
   bank-down path can be run and shown on demand; no local problem had ever produced a 503 or 504.
+- D16 11:45 (locked) Compared the second team repository (github.com/Nabil421-t/RUET_BITE_HACKATHON_1) file by file and took five
+  things, each rewritten for our code: (1) a replacement rule that no model can read is read by patterns, English and Bangla
+  (`rules.read_by_patterns`): a freeze only where the text names freezing and the trace and no suspension, the evidence and
+  limits the text states, unstated limits as strict as in the replaced document, never a carried-over permission; a text the
+  patterns cannot read still allows nothing, and the model reads it again for up to 8 minutes; (2) a caller's file with a text
+  layer is read by patterns when no model answers (`understand.file_by_patterns`) and is still checked against the records;
+  (3) an officer correction is used only where the account shows at least 60% of the signs of the corrected one
+  (`engine._similar_correction`); (4) their four money-trace situations as tests of our tracer; (5) waiting requests are sent
+  again freeze first, watch last. Rejected: an async database driver, one transaction per look and splitting `engine.py`
+  (rewrites hours before the freeze; action keys and restart recovery already cover the crash cases, R-39 to R-42); their
+  tracing rule "a large transfer takes the stolen money first" (ours stays lowest intermediate balance); carrying every unstated
+  value over from a withdrawn rule (that would invent permissions, see the third review). Evidence:
+  `backend/tests/test_ported.py` (12 tests), run R-45 (D12 with no model at all: DW-C12 read by patterns at 23:48, DOEL accepted
+  the freeze made under it; record printed by `tools/run_problem.py`, kept in a throw-away SQLite file, not in Postgres).

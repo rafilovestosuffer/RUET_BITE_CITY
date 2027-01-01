@@ -58,3 +58,8 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   live (a BCB notice was used in the next answer, in Banglish). 31 unit tests pass. `tools/check_private_logs.py`: 0 phone
   numbers in 30,771 stored values and the log. OpenRouter credit 2.52 USD at 11:24.
   Still not done: `python tools/check_deployed.py https://<domain>` and one drill on the deployed service (domain needed).
+- 11:48 third session (comparison with the teammate's repository, DECISION_LOG D16): pattern reader for a changed rule and for a
+  caller's text PDF when no model answers, corrections by similar signs, freeze-first re-sending, 12 tests in
+  `backend/tests/test_ported.py` (43 unit tests pass). Live: R-45 (D12, no model at all) froze under DW-C12 read by patterns.
+  Seen in R-45 and NOT fixed: with no model the keyword reader gave the Banglish refund-scam message no theft story, so the
+  first account was only watched and 26,400 of 30,000 Tk left as cash before the second sign appeared (PARTIAL 3,135).

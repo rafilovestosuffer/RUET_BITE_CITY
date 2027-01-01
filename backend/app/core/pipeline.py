@@ -12,7 +12,7 @@ from ..store import db
 from . import engine, explain, outbox
 from .records import failure, load_case, new_case, note_city_time, save_case, step
 from .rulecards import extract_card
-from .rules import unread_card
+from .rules import _library, read_by_patterns, unread_card
 from .files import pdf_to_text_or_images
 from .understand import read_message
 
@@ -467,13 +467,24 @@ async def on_rule_change(run_key: str, event: dict) -> None:
             text, images = pdf_to_text_or_images(pdf)
         except CityError:
             pass
+    replaced = next((d["card"] for d in _library(run_key) if d["doc_id"] == event["withdrawn"]), None)
     card = await extract_card(doc, text, images, {"run_key": run_key})
+    by_patterns = False
+    if card is None:
+        # No model answered. Second reader: plain patterns (rules.read_by_patterns). It restates only what the text says
+        # and keeps unstated limits as strict as before; the model reads the document again later and its card replaces this one.
+        card = read_by_patterns(doc, text, replaced)
+        by_patterns = card is not None
+        if by_patterns:
+            failure(run_key, None, event["bank"], "replacement document read without a model", f"{doc['id']} replaces {event['withdrawn']}",
+                    handled="read by patterns (evidence and limits as the text states them, unstated limits as strict as before); the model reads it again later")
     unread = card is None
     if unread:
         # The old document is withdrawn from this moment whatever happens. If the new one cannot be read, it allows NOTHING
         # until it is read: copying the old permissions under the new id would be inventing a rule. It is read again shortly.
         card = unread_card(doc["id"])
         failure(run_key, None, event["bank"], "replacement document could not be read", f"{doc['id']} replaces {event['withdrawn']}; it allows nothing until read")
+    if unread or by_patterns:
         spawn(_read_rule_again(run_key, event, text, images))
     db.run("INSERT INTO rule_overrides (run_key, doc_id, withdrawn, issuer, card, document, at) VALUES (?,?,?,?,?,?,?)"
            " ON CONFLICT (run_key, doc_id) DO UPDATE SET withdrawn=excluded.withdrawn, card=excluded.card, document=excluded.document, at=excluded.at",
@@ -491,17 +502,24 @@ async def on_rule_change(run_key: str, event: dict) -> None:
              reasons=["The change belongs to this run only.", "A freeze made under the old rule must be confirmed again under the new one."],
              basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
         await advance(run_key, case_id)
-    if not cases or unread:
+    if not cases or unread or by_patterns:
         step(run_key, None, f"{event['bank']} replaced {event['withdrawn']} with {doc['id']}",
-             "the new document could not be read yet: it allows nothing until it is" if unread else "rule card rebuilt for this run",
-             reasons=[f"{event['withdrawn']} is withdrawn for this run from now on."] + (["No permission is carried over from the withdrawn document."] if unread else []),
-             unsure=["what the new document allows"] if unread else [], basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
+             "the new document could not be read yet: it allows nothing until it is" if unread
+             else "read by patterns because no model answered; the model reads it again" if by_patterns else "rule card rebuilt for this run",
+             reasons=[f"{event['withdrawn']} is withdrawn for this run from now on."] + (["No permission is carried over from the withdrawn document."] if unread else [])
+                     + ([card["summary"], "If the bank rejects a request made under this reading, its reason corrects the run."] if by_patterns else []),
+             unsure=["what the new document allows"] if unread else ["whether the pattern reading of the new document is complete"] if by_patterns else [],
+             basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
+    if not unread:      # the evidence a freeze needs may have changed: every open case at this bank looks again now, not at the next tick
+        for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN' AND banks LIKE ?", (run_key, f'%"{event["bank"]}"%')):
+            if c["case_id"] not in cases:
+                spawn(advance(run_key, c["case_id"]))
 
 
 async def _read_rule_again(run_key: str, event: dict, text: str, images: list) -> None:
-    """A replacement document that could not be read is tried again (10 s, 30 s, 60 s); on success the cases it touches move on."""
+    """A replacement document no model could read is tried again (10 s to 4 min apart); on success the cases it touches move on."""
     doc = event["document"]
-    for wait in (10, 30, 60):
+    for wait in (10, 30, 60, 120, 240):
         await asyncio.sleep(wait)
         card = await extract_card(doc, text, images, {"run_key": run_key})
         if card is None:

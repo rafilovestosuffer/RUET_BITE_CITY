@@ -6,6 +6,7 @@ one bank a circular wins over a manual and the later effective date wins; a repl
 withdrawn document is out. A rule change during a run is kept for that run only.
 """
 import json
+import re
 from dataclasses import dataclass, field
 
 from ..config import BANKS, PREPARED_DIR
@@ -42,6 +43,72 @@ def unread_card(doc_id: str) -> dict:
             "confirm": {**off, "police_report_above": -1, "basis_to_cite": ""},
             "release": {**off, "needs_account_check": False, "needs_trace_of_frozen_payment": False, "needs_statement_of_source": False, "conditions": ""},
             "channel": {**off, "value": "", "from_time": "", "to_time": ""}, "activity": []}
+
+
+_BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
+_AMOUNT = r"(\d[\d,]{2,})\s*(?:tk|taka|bdt|টাকা)"
+_FREEZE_WORD = r"freez|ফ্রিজ"
+_TRACE_WORD = r"\btrace\b|ট্রেস"
+_STOP_WORD = r"suspend|no longer|discontinu|not (?:be )?(?:accepted|allowed|permitted|available)|স্থগিত|বন্ধ করা|গ্রহণ করা হবে না|করা যাবে না"
+
+
+def _number(match: re.Match) -> int:
+    return int(match.group(1).replace(",", ""))
+
+
+def read_by_patterns(doc: dict, text: str, previous: dict | None) -> dict | None:
+    """Second reader of a replacement rule, used only when no model answers: plain patterns, English and Bangla.
+
+    It grants a freeze only where the text itself names freezing and the trace, and never where it speaks of a
+    suspension. Evidence and limits are the ones the text states. A limit the text does not state is kept as strict
+    as in the document it replaces (`previous`, that document's card): a permission is never carried over, a
+    restriction is. Returns None when the text does not plainly state a freeze rule; the document then allows nothing.
+    """
+    t = (text or "").translate(_BN_DIGITS).replace("*", "").lower()
+    if not re.search(_FREEZE_WORD, t) or not re.search(_TRACE_WORD, t) or re.search(_STOP_WORD, t):
+        return None
+    old = (previous or {}).get("freeze") or {}
+    card = unread_card(doc["id"])
+    f = card["freeze"]
+    f.update(applies=True, needs_trace=True, basis_to_cite=doc["id"],
+             needs_account_check=bool(re.search(r"account check|অ্যাকাউন্ট চেক|একাউন্ট চেক", t)),
+             needs_statement=bool(re.search(r"statement|বক্তব্য|বিবৃতি", t)))
+    if re.search(r"police report|gd copy|gd কপি|জিডি|পুলিশ", t):
+        above = re.search(r"(?:above|over|more than|exceed\w*)\s+" + _AMOUNT, t) or re.search(_AMOUNT + r"\s*(?:-?র|এর)?\s*(?:বেশি|অধিক)", t)
+        f["police_report_above"] = _number(above) if above else 0
+    limit = re.search(r"(?:up to(?: and including)?|at most|maximum(?: of)?|no more than|সর্বোচ্চ)\s+" + _AMOUNT, t)
+    if limit and re.search(r"approval|অনুমোদন", t):
+        f["approval_above"] = _number(limit)
+    elif limit:
+        f["max_per_request"] = _number(limit)
+        f["several_requests_allowed"] = bool(re.search(r"separate request|several request|আলাদা অনুরোধ|একাধিক অনুরোধ", t))
+    minutes = re.search(r"(\d{1,3})\s*(?:minutes|মিনিট)", t)
+    if minutes and re.search(r"temporary|অস্থায়ী|সাময়িক", t):
+        f.update(temporary=True, temporary_minutes=int(minutes.group(1)), renewable=bool(re.search(r"renew|নবায়ন", t)))
+    kept = []
+    for key in ("police_report_above", "approval_above", "max_per_request"):   # not stated here: stay as strict as before
+        if f[key] < 0 and old.get(key, -1) >= 0 and not (key == "max_per_request" and old[key] == 0):
+            f[key] = old[key]
+            kept.append(key.replace("_", " "))
+    f["one_request_per_account_per_case"] = bool(old.get("one_request_per_account_per_case")) or bool(re.search(r"one request per account|একটি অনুরোধ", t))
+    if old.get("temporary") and not f["temporary"]:
+        f.update(temporary=True, temporary_minutes=old.get("temporary_minutes", -1))
+        kept.append("temporary")
+    if f["temporary"] and re.search(r"confirm|নিশ্চিত", t):
+        card["confirm"] = {"applies": True, "police_report_above": f["police_report_above"], "basis_to_cite": doc["id"]}
+    hours = re.findall(r"\b(\d{1,2}:\d{2})\b", t)
+    if re.search(r"night|রাত্রিকালীন|নাইট", t) and len(hours) >= 2:
+        card["channel"] = {"applies": True, "value": "NIGHT", "from_time": hours[0].zfill(5), "to_time": hours[1].zfill(5)}
+    title = f"{doc.get('title', '')} {t[:200]}".lower()
+    card["doc_type"] = ("CIRCULAR" if re.search(r"circular|সার্কুলার", title) else "MANUAL" if re.search(r"manual|ম্যানুয়াল", title)
+                        else (previous or {}).get("doc_type") or "CIRCULAR")
+    needs = ["trace"] + ["account check"] * f["needs_account_check"] + ["caller's statement"] * f["needs_statement"]
+    card.pop("unread")
+    card["read_by"] = "patterns"
+    card["summary"] = (f"{doc['id']} was read by patterns because no model answered: a freeze needs {', '.join(needs)}"
+                       + (f", at most {f['max_per_request']:,} Tk per request" if f["max_per_request"] > 0 else "")
+                       + (f"; kept as strict as the replaced document: {', '.join(kept)}" if kept else "") + ". The model reads it again later.")
+    return card
 
 
 def _library(run_key: str | None) -> list[dict]:

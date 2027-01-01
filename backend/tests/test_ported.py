@@ -1,0 +1,247 @@
+"""Tests of what was taken over from the second team repository after comparing both (2027-01-01):
+a replacement rule read without a model, officer corrections by similar signs, four money-trace situations,
+and the order in which waiting requests are sent again.
+
+Run from the backend folder: ..\\.venv\\Scripts\\python.exe -m pytest -q
+They use a throw-away SQLite file and a fake city, so no server, no city and no model are needed.
+"""
+import asyncio
+import os
+import tempfile
+
+os.environ["DATABASE_URL"] = ""
+os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="goldenhour-test-"))
+
+from app.core import engine, outbox, pipeline, rules  # noqa: E402
+from app.core.records import new_case, step  # noqa: E402
+from app.core.trace import alike, sign_codes, trace  # noqa: E402
+from app.store import db  # noqa: E402
+
+rules.load_prepared_cards()
+TODAY = "2027-01-01"
+
+# The circular the city sends in the rule-change problem (Bangla with English terms), as stored from a practice run.
+DW_C12 = """# সার্কুলার ১২: অভিযোগকারীর বক্তব্য বাধ্যতামূলক
+
+এখন থেকেই কার্যকর। **DW-C11 বাতিল করা হলো।**
+১. প্রতিটি ফ্রিজের অনুরোধে এখন **trace** এবং **অভিযোগকারীর বক্তব্য**, দুটোই লাগবে।
+২. সীমা আগের মতোই আছে। এক অনুরোধে সর্বোচ্চ **50,000 Tk**।
+৩. DW-C11 অনুযায়ী করা সব ফ্রিজ এখন **পর্যালোচনায়**। প্রতিটি ফ্রিজ নতুন প্রমাণসহ আবার **confirm** করতে হবে। আজ রাতে confirm না করলে ফ্রিজ তুলে নেওয়া হবে।
+৪. ভিত্তি হিসেবে **DW-C12** লিখুন।"""
+DOC = {"id": "DW-C12", "issuer": "DOEL", "title": "সার্কুলার ১২: অভিযোগকারীর বক্তব্য বাধ্যতামূলক", "issued": "2027-01-01",
+       "effective": "2027-01-01", "replaces": "DW-C11"}
+
+
+# ---- a replacement rule when no model answers ---------------------------------------------------------
+
+def test_a_bangla_replacement_rule_is_read_by_patterns():
+    card = rules.read_by_patterns(DOC, DW_C12, None)
+    f = card["freeze"]
+    assert (f["applies"], f["needs_trace"], f["needs_statement"], f["needs_account_check"]) == (True, True, True, False)
+    assert (f["max_per_request"], f["basis_to_cite"], f["temporary"]) == (50000, "DW-C12", False)
+    assert card["doc_type"] == "CIRCULAR" and card["read_by"] == "patterns" and "unread" not in card
+    assert not card["release"]["applies"] and not card["channel"]["applies"]       # nothing the text does not state
+
+
+def test_patterns_never_read_a_permission_into_a_suspension_or_an_unrelated_text():
+    assert rules.read_by_patterns(DOC, "New freezes are suspended.", None) is None
+    assert rules.read_by_patterns(DOC, "Freeze requests with a trace are no longer accepted by this desk.", None) is None
+    assert rules.read_by_patterns(DOC, "Our Agrabad branch moves to a new address on Sunday.", None) is None
+    assert rules.read_by_patterns(DOC, "", None) is None
+
+
+def test_a_limit_the_new_text_does_not_state_stays_as_strict_as_before():
+    before = {"doc_type": "MANUAL", "freeze": {"applies": True, "police_report_above": 25000, "approval_above": -1, "max_per_request": 40000,
+                                               "several_requests_allowed": True, "one_request_per_account_per_case": True}}
+    card = rules.read_by_patterns({"id": "NB-C20", "title": "Notice"}, "Every freeze request needs a trace and an account check.", before)
+    f = card["freeze"]
+    assert (f["police_report_above"], f["max_per_request"], f["one_request_per_account_per_case"]) == (25000, 40000, True)   # restrictions stay
+    assert f["several_requests_allowed"] is False                                                                            # a permission does not
+    assert f["needs_account_check"] and not f["needs_statement"] and card["doc_type"] == "MANUAL"
+    english = rules.read_by_patterns({"id": "NB-C21", "title": "Circular 21"},
+                                     "A freeze needs a trace. Above 30,000 Tk a police report is needed. Up to 60,000 Tk per request; send separate requests for more.", before)
+    assert (english["freeze"]["police_report_above"], english["freeze"]["max_per_request"], english["freeze"]["several_requests_allowed"]) == (30000, 60000, True)
+
+
+def test_a_rule_change_without_a_model_still_gives_the_bank_a_rule_for_this_run_only():
+    run_key = "t:R-70:1"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen, starts_at) VALUES (?, 't', 'R-70', 1, 0, '2027-01-01T23:00:00+06:00') ON CONFLICT DO NOTHING", (run_key,))
+
+    async def no_model(*args, **kwargs):
+        return None
+
+    spawned = []
+    real_extract, real_spawn = pipeline.extract_card, pipeline.spawn
+    pipeline.extract_card, pipeline.spawn = no_model, lambda coro: (spawned.append(1), coro.close())
+    try:
+        asyncio.run(pipeline.on_rule_change(run_key, {"bank": "DOEL", "withdrawn": "DW-C11", "at": "2027-01-01T23:20:00+06:00", "freezes_under_review": [],
+                                                      "document": {**DOC, "body": DW_C12}}))
+    finally:
+        pipeline.extract_card, pipeline.spawn = real_extract, real_spawn
+    policy = rules.policy_for("DOEL", TODAY, run_key)
+    assert policy.permanent["basis"] == "DW-C12"
+    waiting = rules.plan_freeze(policy, 30000, {rules.TRACE}, "23:30")
+    assert not waiting.ready and waiting.missing == [rules.STATEMENT]                 # the new evidence is asked for, not guessed away
+    ready = rules.plan_freeze(policy, 85000, {rules.TRACE, rules.STATEMENT}, "23:30")
+    assert ready.ready and ready.basis == "DW-C12" and ready.parts == [50000]         # never more than the stated limit in one request
+    assert spawned == [1]                                                             # the model reads it again later
+    assert rules.policy_for("DOEL", TODAY, None).permanent["basis"] == "DW-C11"       # other runs are untouched
+    noted = db.row("SELECT handled FROM failures WHERE run_key=? AND what='replacement document read without a model'", (run_key,))
+    assert noted and "patterns" in noted["handled"]
+    told = db.row("SELECT unsure FROM case_steps WHERE run_key=? AND basis='DW-C12' ORDER BY id DESC LIMIT 1", (run_key,))
+    assert "pattern reading" in told["unsure"]                                        # the record says how the rule was read
+
+
+def test_a_police_report_with_a_text_layer_is_read_without_a_model_and_still_checked_against_the_records():
+    from app.core.understand import file_by_patterns
+    state = {"transfers": {"TX-5600001": {"amount": 85000}}}
+    report = file_by_patterns("General Diary No. 412, Kotwali Thana. The complainant lost 85,000 Tk by transfer TX-5600001 on 1 January 2027.")
+    assert (report["kind"], report["transfer_refs"], report["amount"], report["by"]) == ("POLICE_REPORT", ["TX-5600001"], 85000, "rules")
+    assert engine.judge_file(report, state)[0] == "VERIFIED"
+    bangla = file_by_patterns("কোতোয়ালী থানা, জিডি নং ৪১২। TX-5600001 লেনদেনে ৮৫,০০০ টাকা খোয়া গেছে।")
+    assert (bangla["kind"], bangla["amount"]) == ("POLICE_REPORT", 85000) and engine.judge_file(bangla, state)[0] == "VERIFIED"
+    wrong = file_by_patterns("Thana GD copy. Transfer TX-5600001, amount 58,000 Tk.")
+    assert engine.judge_file(wrong, state)[0] == "CONTRADICTORY"            # a paper whose amount disagrees with the bank is never evidence
+    scan = file_by_patterns("")
+    assert scan["unread"] and engine.judge_file(scan, state)[0] == "UNREADABLE"
+    receipt = file_by_patterns("Payment receipt. TX-5600001. Tk 85,000 sent.")
+    assert receipt["kind"] == "OTHER" and receipt["amount"] == 85000        # not every paper is a police report
+
+
+# ---- officer corrections by similar signs -------------------------------------------------------------
+
+def test_sign_names_do_not_depend_on_the_figures_in_the_sentence():
+    a = {"suspicious": ["most of the money left within 4 minutes of arriving", "the account is only 12 days old"], "honest": []}
+    b = {"suspicious": ["most of the money left within 37 minutes of arriving, leaving about 5% behind like a commission", "the account is only 80 days old"], "honest": []}
+    assert sign_codes(a) == sign_codes(b) == ["MOVED_ON_FAST", "NEW_ACCOUNT"]
+    assert alike(sign_codes(a), ["MOVED_ON_FAST", "NEW_ACCOUNT", "SEVERAL_STRANGERS"]) == 2 / 3
+    assert alike([], []) == 1.0 and alike(["NEW_ACCOUNT"], ["KNOWN_SENDER"]) == 0.0
+
+
+def test_a_correction_is_used_only_for_an_account_with_similar_signs():
+    run_key, pattern = "t:R-71:1", "FREEZE|NEON|PERSONAL|UNCLEAR"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES (?, 't', 'R-71', 1, 0) ON CONFLICT DO NOTHING", (run_key,))
+    step(run_key, "K-1", "Judged account NB-1 (NEON)", "request sent", banks=["NEON"],
+         detail={"pattern": pattern, "signals": {"suspicious": ["the account is only 20 days old"], "honest": ["the sender and this account dealt once before"]}})
+    corrected = db.row("SELECT id FROM case_steps WHERE run_key=? AND case_id='K-1'", (run_key,))["id"]
+    db.insert("INSERT INTO corrections (bank, run_key, case_id, step_id, decision, pattern, reason_code, note, officer, at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+              ("NEON", run_key, "K-1", corrected, "FREEZE", pattern, "HONEST_RECEIVER", "a tenant paying rent", "officer@neon.example", 0))
+    same_signs = engine._similar_correction("NEON", pattern, ["DEALT_ONCE", "NEW_ACCOUNT"], run_key, "K-2")
+    assert same_signs and same_signs["alike"] == 1.0
+    assert engine._similar_correction("NEON", pattern, ["MOVED_ON_FAST", "SEVERAL_STRANGERS", "NEW_ACCOUNT"], run_key, "K-2") is None   # a different situation
+    assert engine._similar_correction("NEON", pattern, ["DEALT_ONCE", "NEW_ACCOUNT"], run_key, "K-1") is None                         # never its own case
+    assert engine._similar_correction("DOEL", pattern, ["DEALT_ONCE", "NEW_ACCOUNT"], run_key, "K-2") is None                         # never another bank
+
+
+# ---- four situations for the tracer ---------------------------------------------------------------------
+
+def at(minute: int) -> str:
+    return f"2027-01-01T23:{minute:02d}:00+06:00"
+
+
+def move(ref: str, minute: int, direction: str, amount: int, other: str, bank: str = "NEON") -> dict:
+    return {"ref": ref, "at": at(minute), "dir": direction, "amount": amount, "other": other, "other_bank": bank}
+
+
+class Ledger:
+    """A city of accounts given as {id: (balance now, transfers newest first)}; `frozen` adds an active freeze."""
+
+    def __init__(self, accounts: dict, frozen: dict | None = None):
+        self.accounts, self.frozen = accounts, frozen or {}
+
+    async def account(self, run_id, account_id):
+        freezes = [{"status": "ACTIVE", "amount": self.frozen[account_id]}] if account_id in self.frozen else []
+        return {"account_id": account_id, "view": "FULL", "balance": self.accounts[account_id][0], "freezes": freezes}
+
+    async def account_transfers(self, run_id, account_id, since=None):
+        return self.accounts[account_id][1]
+
+    async def transfer(self, run_id, ref):
+        return None
+
+
+ROOT = {"ref": "TX-1", "at": at(1), "amount": 50000, "from_account": "BC-1000", "from_bank": "BCB", "to_account": "NB-2000", "to_bank": "NEON"}
+
+
+def follow(accounts: dict, frozen: dict | None = None) -> dict:
+    return asyncio.run(trace(Ledger(accounts, frozen), "R-1", [ROOT]))
+
+
+def accounted(holdings: dict) -> int:
+    """Stolen money that rests somewhere or left as cash: it must always equal what was stolen."""
+    return sum(h.resting + h.cash_out for h in holdings.values())
+
+
+def test_a_split_is_followed_and_no_money_is_invented():
+    holdings = follow({
+        "NB-2000": (1000, [move("TX-3", 5, "OUT", 20000, "OH-4000", "OHB"), move("TX-2", 4, "OUT", 30000, "DW-3000", "DOEL"), move("TX-1", 1, "IN", 50000, "BC-1000", "BCB")]),
+        "DW-3000": (30500, [move("TX-2", 4, "IN", 30000, "NB-2000")]),
+        "OH-4000": (5000, [move("TX-4", 9, "OUT", 20000, "CASH", "CASH"), move("TX-3", 5, "IN", 20000, "NB-2000")]),
+    })
+    assert accounted(holdings) == 50000
+    assert holdings["NB-2000"].resting == 1000 and holdings["NB-2000"].moved == 49000        # the 1,000 Tk it had before left first
+    assert holdings["DW-3000"].resting == 29000 and holdings["OH-4000"].cash_out == 15000    # each account's own money is never counted
+    assert all(h.resting <= h.info["balance"] for h in holdings.values())                    # never more than an account holds
+
+
+def test_a_later_honest_deposit_is_never_counted_as_stolen():
+    """50,000 came, 40,000 left as cash, then someone honest paid in 30,000: only 10,000 of the 40,000 there is stolen."""
+    holdings = follow({"NB-2000": (40000, [move("TX-3", 10, "IN", 30000, "SK-9000", "SKY"), move("TX-2", 5, "OUT", 40000, "CASH", "CASH"),
+                                           move("TX-1", 1, "IN", 50000, "BC-1000", "BCB")])})
+    assert (holdings["NB-2000"].resting, holdings["NB-2000"].cash_out) == (10000, 40000)
+
+
+def test_cash_the_owner_takes_from_their_own_money_is_not_a_cash_out_of_the_theft():
+    """A freeze holds the 50,000; the owner takes 3,000 of the 5,000 that was theirs before. Nothing stolen has left."""
+    holdings = follow({"NB-2000": (52000, [move("TX-2", 30, "OUT", 3000, "CASH", "CASH"), move("TX-1", 1, "IN", 50000, "BC-1000", "BCB")])},
+                      frozen={"NB-2000": 50000})
+    h = holdings["NB-2000"]
+    assert (h.resting, h.cash_out, h.moved) == (50000, 0, 0)
+    assert h.available == 2000                                                              # what a new freeze could still take
+
+
+def test_money_that_circles_back_ends_the_trace_and_is_counted_once():
+    holdings = follow({
+        "NB-2000": (50000, [move("TX-3", 6, "IN", 50000, "DW-3000", "DOEL"), move("TX-2", 4, "OUT", 50000, "DW-3000", "DOEL"), move("TX-1", 1, "IN", 50000, "BC-1000", "BCB")]),
+        "DW-3000": (0, [move("TX-3", 6, "OUT", 50000, "NB-2000"), move("TX-2", 4, "IN", 50000, "NB-2000")]),
+    })
+    assert accounted(holdings) == 50000 and holdings["NB-2000"].resting == 50000 and holdings["DW-3000"].resting == 0
+
+
+# ---- the order of waiting requests -----------------------------------------------------------------------
+
+def test_when_a_bank_comes_back_the_freeze_is_sent_before_the_watch():
+    run_key = "t:R-72:1"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, status, starts_at, ends_at, spm, first_seen) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+           (run_key, "t", "R-72", 1, "RUNNING", at(0), "2027-01-02T00:00:00+06:00", 9, 0))
+    case = new_case(run_key, "K-1", "THEFT", "OHB", "C-1", {}, "")
+    sent: list[str] = []
+
+    class Bank:
+        def __init__(self):
+            self.up = False
+
+        async def start_action(self, run_id, case_id, body, idem):
+            if not self.up:
+                from app.city.client import CityError
+                raise CityError(503, "BANK_UNAVAILABLE", "down")
+            sent.append(body["type"])
+            return {"action_id": "A-" + str(len(sent)), "ready_at": at(6)}
+
+    bank = Bank()
+
+    async def play():
+        await engine.issue(case, "WATCH_ACCOUNT", {"account_id": "OH-1", "minutes": 30}, "watch:OH-1", "test", ["OHB"])
+        await engine.issue(case, "REQUEST_FREEZE", {"account_id": "OH-1", "amount": 5000, "basis": "OH-M05", "evidence": ["TX-1"]}, "freeze:OH-1:0", "test", ["OHB"])
+        db.run("UPDATE actions SET created=created-10 WHERE run_key=?", (run_key,))
+        outbox._not_before.clear()
+        bank.up = True
+        await outbox.deliver(run_key)
+
+    real_engine, real_outbox = engine.city, outbox.city
+    engine.city = outbox.city = bank
+    try:
+        asyncio.run(play())
+    finally:
+        engine.city, outbox.city = real_engine, real_outbox
+    assert sent == ["REQUEST_FREEZE", "WATCH_ACCOUNT"]                                                      # queued watch first, sent freeze first
