@@ -114,3 +114,53 @@ def test_one_warning_sign_proves_nothing():
     assert first["verdict"] == "SUSPECT" and len(first["suspicious"]) >= 2
     quiet = assess(holdings["DW-0090"], None, "2027-01-01T23:10:00+06:00")
     assert quiet["verdict"] == "UNCLEAR"                          # no sign on its own record: watched, not frozen, until a second sign
+
+
+def test_two_victims_of_the_same_account_are_linked():
+    """Optional task "linked cases": records connect victims whose money went to the same criminal account."""
+    from app.core import engine
+    from app.core.records import load_case, new_case
+    from app.core.trace import Holding
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-1:1', 't', 'R-1', 1, 0) ON CONFLICT DO NOTHING")
+    for case_id, victim, ref in (("K-1", "BC-1", "TX-A"), ("K-2", "NB-2", "TX-B")):
+        seed = {"ref": ref, "at": "2027-01-01T23:00:00+06:00", "amount": 10000, "from_account": victim, "from_bank": "BCB",
+                "to_account": "DW-9", "to_bank": "DOEL"}
+        case = new_case("t:R-1:1", case_id, "THEFT", "BCB", "C-" + case_id, {"transfers": {ref: seed}, "accounts": {"DW-9": {"decision": "FREEZE"}}}, "")
+        engine._snapshot(case, {"DW-9": Holding(account_id="DW-9", bank="DOEL", hop=1, inflows={ref: 10000}, received=10000, resting=10000)})
+        from app.core.records import save_case
+        save_case(case)
+    assert load_case("t:R-1:1", "K-1")["linked"] == ["K-2"]
+    assert load_case("t:R-1:1", "K-2")["linked"] == ["K-1"]
+
+
+def test_a_bank_that_is_down_gets_the_same_request_again_never_a_second_one():
+    """503 / 504 from a bank: the action is kept, retried with the same key, and sent exactly once in the end."""
+    from app.city.client import CityError
+    from app.core import engine
+    from app.core.records import new_case
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-2:1', 't', 'R-2', 1, 0) ON CONFLICT DO NOTHING")
+    case = new_case("t:R-2:1", "K-1", "THEFT", "OHB", "C-1", {}, "")
+    seen: list[str] = []
+
+    class DownThenUp:
+        async def start_action(self, run_id, case_id, body, idem):
+            seen.append(idem)
+            if len(seen) < 3:
+                raise CityError(504 if len(seen) == 1 else 503, "BANK_TIMEOUT" if len(seen) == 1 else "BANK_UNAVAILABLE", "down")
+            return {"action_id": "A-1", "ready_at": "2027-01-01T23:20:00+06:00"}
+
+    real, engine.city = engine.city, DownThenUp()
+    try:
+        body = {"account_id": "OH-1", "amount": 5000, "basis": "OH-M05", "evidence": ["TX-1", "OH-1"]}
+        results = [asyncio.run(engine.issue(case, "REQUEST_FREEZE", body, "freeze:OH-1:0", "test", ["OHB"])) for _ in range(4)]
+    finally:
+        engine.city = real
+    assert results == [False, False, True, True]          # two failures, one success, then nothing more is sent
+    assert len(seen) == 3 and len(set(seen)) == 1         # the same idempotency key every time
+    row = db.row("SELECT status, action_id, tries FROM actions WHERE run_key='t:R-2:1'")
+    assert (row["status"], row["action_id"], row["tries"]) == ("SENT", "A-1", 2)
+    assert db.row("SELECT COUNT(*) AS c FROM failures WHERE run_key='t:R-2:1'")["c"] == 2   # both failures are on record

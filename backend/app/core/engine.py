@@ -521,7 +521,7 @@ def _snapshot(case: dict, holdings: dict[str, Holding]) -> None:
     for e in edges:
         db.run("INSERT INTO trace_edges (run_key, case_id, ref, from_account, from_bank, to_account, to_bank, amount, stolen_part, at)"
                " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (run_key, case_id, ref) DO UPDATE SET amount=excluded.amount, stolen_part=excluded.stolen_part", (run_key, case_id, e["ref"], e["from"], e["from_bank"], e["to"], e["to_bank"], e["amount"], e["amount"], e["at"]))
-    accounts = [n["account"] for n in nodes]
+    accounts = [n["account"] for n in nodes if n.get("decision") != "NO_FREEZE"]   # an honest shop two victims paid is no link
     if accounts:
         marks = ",".join("?" * len(accounts))
         others = db.rows(f"SELECT DISTINCT case_id FROM trace_edges WHERE run_key=? AND case_id<>? AND to_account IN ({marks})",
