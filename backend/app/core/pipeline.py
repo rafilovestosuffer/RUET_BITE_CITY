@@ -233,7 +233,11 @@ async def on_message(run_key: str, m: dict) -> None:
         return
     ctx = {"run_key": run_key, "message_id": m["id"]}
     read = await read_message(m["text"], ctx)
-    refs = list(dict.fromkeys(([m["transfer_ref"]] if m.get("transfer_ref") else []) + read.get("transfer_refs", [])))
+    # What the caller reports: the transfer they named in the bank's form if there is one, else the ids they literally wrote.
+    # An id the model "found" that is not in the text is dropped; other ids in the text are leads, weighed later.
+    written = [r for r in read.get("transfer_refs", []) if r in m["text"]]
+    refs = [m["transfer_ref"]] if m.get("transfer_ref") else list(dict.fromkeys(written))
+    read["leads"] = [r for r in written if r not in refs]
     intent, lang = read["intent"], read.get("language", "en")
     if intent in ("OTHER", "SPAM") and m.get("transfer_ref"):
         intent = "THEFT_REPORT"
@@ -345,6 +349,7 @@ async def _theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> s
     state = {"language": read.get("language", "en"), "story": read.get("story", "NOT_STATED"), "claimed_refs": refs,
              "claimed_amount": read.get("amount") or 0, "claimed_count": read.get("transfer_count") or 0, "caller_accounts": customer.get("accounts", []), "messages": [m["id"]],
              "speaks_for_someone_else": read.get("speaks_for_someone_else", False), "stolen": 0,
+             "leads": [{"ref": r, "source": "the caller's message", "status": "NEW"} for r in read.get("leads", [])],
              "caller_name": customer.get("name", ""), "named_victim": read.get("other_person_name", ""),
              "stories": [read["story"]] if read.get("story") not in (None, "NOT_STATED") else []}
     if existing:   # the matter was already handled and closed

@@ -35,6 +35,7 @@ class Holding:
     available: int | None = None                       # unfrozen balance, when the bank shows it
     assumed_empty_before: bool = False
     first_out_minutes: float | None = None
+    roots: set = field(default_factory=set)            # the reported transfers whose money reached this account
 
 
 def _t(value: str) -> datetime:
@@ -100,6 +101,7 @@ async def trace(city: City, run_id: str, seeds: list[dict]) -> dict[str, Holding
             continue
         h = holdings.setdefault(to, Holding(account_id=to, bank=tx.get("to_bank") or bank_of_account(to) or "?", hop=1))
         h.inflows[tx["ref"]] = tx["amount"]
+        h.roots.add(tx["ref"])
         h.senders[tx["ref"]] = tx["from_account"]
         if to not in todo:
             todo.append(to)
@@ -118,6 +120,7 @@ async def trace(city: City, run_id: str, seeds: list[dict]) -> dict[str, Holding
                 nxt = holdings[edge["to"]] = Holding(account_id=edge["to"], bank=edge["to_bank"] or "?", hop=h.hop + 1)
             if nxt.inflows.get(edge["ref"]) != edge["amount"]:
                 nxt.inflows[edge["ref"]] = edge["amount"]
+                nxt.roots |= h.roots
                 nxt.senders[edge["ref"]] = h.account_id
                 if nxt.account_id not in todo:
                     todo.append(nxt.account_id)

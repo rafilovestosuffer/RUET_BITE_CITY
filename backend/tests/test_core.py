@@ -178,7 +178,8 @@ def test_a_police_report_must_match_both_the_transfer_and_its_amount():
     from app.core.engine import judge_file
     state = {"transfers": {"TX-1": {"amount": 5000}, "TX-2": {"amount": 3000}}}
     assert judge_file({"transfer_refs": ["TX-1"], "amount": 5000}, state)[0] == "VERIFIED"
-    assert judge_file({"transfer_refs": ["TX-1"], "amount": 8000}, state)[0] == "VERIFIED"        # the whole reported theft
+    assert judge_file({"transfer_refs": ["TX-1", "TX-2"], "amount": 8000}, state)[0] == "VERIFIED"  # both named, and their total
+    assert judge_file({"transfer_refs": ["TX-1"], "amount": 8000}, state)[0] == "CONTRADICTORY"      # one named, but the total of two
     assert judge_file({"transfer_refs": ["TX-1"], "amount": 99999}, state)[0] == "CONTRADICTORY"  # right id, wrong amount
     assert judge_file({"transfer_refs": ["TX-9"], "amount": 5000}, state)[0] == "UNRELATED"       # right amount, unrelated id
     assert judge_file({"transfer_refs": [], "amount": 5000}, state)[0] == "PARTIAL"               # an amount alone identifies nothing
@@ -338,3 +339,39 @@ def test_a_replayed_result_leaves_one_timeline_entry():
     asyncio.run(engine.apply_result("t:R-8:1", "A-8", result))
     assert db.row("SELECT COUNT(*) AS c FROM case_steps WHERE run_key='t:R-8:1' AND step LIKE '%accepted the freeze%'")["c"] == 1
     assert db.row("SELECT COUNT(*) AS c FROM freezes WHERE run_key='t:R-8:1'")["c"] == 1
+
+
+# ---- regressions for the third independent review (11:24) -------------------------------------------
+
+def test_a_transfer_named_only_in_an_attachment_does_not_enlarge_the_theft():
+    """TX-1 (5,000, the caller's) is reported; a file also names TX-2 (8,000, someone else's). The theft stays 5,000."""
+    from app.core import engine
+    from app.core.records import new_case
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen, starts_at) VALUES ('t:R-9:1', 't', 'R-9', 1, 0, '2027-01-01T23:00:00+06:00') ON CONFLICT DO NOTHING")
+    ledger = {"TX-1": {"ref": "TX-1", "at": "2027-01-01T22:50:00+06:00", "amount": 5000, "from_account": "BC-1", "from_bank": "BCB", "to_account": "NB-9", "to_bank": "NEON"},
+              "TX-2": {"ref": "TX-2", "at": "2027-01-01T22:52:00+06:00", "amount": 8000, "from_account": "OH-7", "from_bank": "OHB", "to_account": "DW-3", "to_bank": "DOEL"},
+              "TX-3": {"ref": "TX-3", "at": "2027-01-01T22:51:00+06:00", "amount": 2000, "from_account": "BC-1", "from_bank": "BCB", "to_account": "NB-9", "to_bank": "NEON"}}
+
+    class Ledger:
+        async def transfer(self, run_id, ref):
+            return ledger.get(ref)
+
+        async def account_transfers(self, run_id, account, since=None):
+            return []
+
+    state = {"claimed_refs": ["TX-1"], "caller_accounts": ["BC-1"], "leads": [{"ref": "TX-2", "source": "the file gd.pdf", "status": "NEW"},
+                                                                               {"ref": "TX-3", "source": "the file gd.pdf", "status": "NEW"}]}
+    case = new_case("t:R-9:1", "K-1", "THEFT", "BCB", "C-1", state, "")
+    real, engine.city = engine.city, Ledger()
+    try:
+        asyncio.run(engine._find_seeds(case))
+    finally:
+        engine.city = real
+    s = case["state"]
+    assert set(s["transfers"]) == {"TX-1", "TX-3"}                          # the caller's own transfer a minute later joins; the stranger's does not
+    assert {x["ref"]: x["status"] for x in s["leads"]} == {"TX-2": "NOT_PART", "TX-3": "ACCEPTED"}
+    # and the file cannot verify itself through a transfer it brought in: TX-2 is not part of the case
+    assert engine.judge_file({"kind": "POLICE_REPORT", "transfer_refs": ["TX-2"], "amount": 8000}, s)[0] == "UNRELATED"
+    assert engine.judge_file({"kind": "POLICE_REPORT", "transfer_refs": ["TX-1"], "amount": 13000}, s)[0] == "CONTRADICTORY"

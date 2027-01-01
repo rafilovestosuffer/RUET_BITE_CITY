@@ -128,9 +128,14 @@ def _statements(case: dict) -> list[str]:
     return [s["id"] for s in case["state"].get("statements", []) if s.get("id")]
 
 
-def _police_report(case: dict) -> str | None:
+def _police_report(case: dict, account: str | None = None) -> str | None:
+    """A verified police report. For an account: one that covers a reported transfer whose money reached that account."""
+    need = None
+    if account:
+        node = next((n for n in case["state"].get("map", {}).get("nodes", []) if n["account"] == account), None)
+        need = set((node or {}).get("roots", [])) | set((node or {}).get("via", []))
     for f in case["state"].get("files", []):
-        if f.get("kind") == "POLICE_REPORT" and f.get("matches"):
+        if f.get("kind") == "POLICE_REPORT" and f.get("matches") and (not need or set(f.get("covers", [])) & need):
             return f["id"]
     return None
 
@@ -173,8 +178,12 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
     if read.get("source_of_money") and read["source_of_money"] != "NOT_STATED":
         s["source"] = {"kind": read["source_of_money"], "payer": read.get("payer_described", "")}
     for ref in read.get("transfer_refs", []):
-        if ref not in s.setdefault("claimed_refs", []):
+        if ref not in answer.get("text", ""):
+            continue                                  # an id the model produced but the caller did not write
+        if info == "TRANSACTION_ID" and ref not in s.setdefault("claimed_refs", []):
             s["claimed_refs"].append(ref)
+        elif info != "TRANSACTION_ID":
+            _add_lead(s, ref, f"the caller's answer for {info}")
     if read.get("amount") and (not s.get("claimed_amount") or info == "AMOUNT_AND_TIME"):
         s["claimed_amount"] = read["amount"]
     if info == "RECENT_ACTIVITY":
@@ -199,21 +208,26 @@ async def take_in_file(case: dict, att: dict) -> None:
     verdict, why = judge_file(read, s)
     s["files"].append({"id": att["id"], "name": att.get("name"), "kind": read.get("kind"), "status": verdict,
                        "matches": verdict == "VERIFIED", "read": read})
-    for ref in read.get("transfer_refs", []):      # a transfer id on a file is a lead to look up, never a fact
-        if not s.get("transfers") and ref not in s.setdefault("claimed_refs", []):
-            s["claimed_refs"].append(ref)
+    for ref in read.get("transfer_refs", []):      # a transfer id on a file is a lead to look up, never a report
+        _add_lead(s, ref, f"the file {att.get('name', att['id'])}")
     step(case["run_key"], case["case_id"], f"Read the file {att.get('name', att['id'])}", f"{verdict.replace('_', ' ').lower()}: {read.get('summary', '')}",
          evidence=[att["id"]] if verdict == "VERIFIED" else [],
          reasons=[f"Kind of file: {str(read.get('kind')).replace('_', ' ').lower()}.", why],
          unsure=["the file could not be read"] if verdict == "UNREADABLE" else [], banks=case["banks"], detail={"read": read, "status": verdict})
 
 
+def _add_lead(s: dict, ref: str, source: str) -> None:
+    known = set(s.get("claimed_refs", [])) | set(s.get("transfers", {})) | {x["ref"] for x in s.setdefault("leads", [])}
+    if ref not in known:
+        s["leads"].append({"ref": ref, "source": source, "status": "NEW"})
+
+
 def judge_file(read: dict, s: dict) -> tuple[str, str]:
     """Compare a caller's file with the bank records. Only VERIFIED files are ever sent as evidence.
 
-    A file is verified when it names a transfer of this case AND its amount, if it gives one, is that transfer's amount
-    or the whole reported theft (NB-M03 1.3: the amount and the transaction must match our records). A right id with a
-    wrong amount is a contradiction; an amount alone identifies nothing.
+    A file is verified when it names transfers of this case AND its amount, if it gives one, is the amount of exactly
+    those transfers (NB-M03 1.3: the amount and the transaction must match our records). A right id with a wrong
+    amount is a contradiction; an amount alone identifies nothing. A file never adds a transfer to the case by itself.
     """
     if read.get("unread"):
         return "UNREADABLE", "The file could not be read, so it is not used."
@@ -228,9 +242,10 @@ def judge_file(read: dict, s: dict) -> tuple[str, str]:
         return "UNRELATED", "The transfer it names is not part of this case, so it is not used as evidence."
     if not named:
         return "PARTIAL", "It names no transfer; an amount alone does not identify a payment, so it is not used as evidence."
-    allowed = {amounts_by_ref[r] for r in named} | {sum(t["amount"] for t in transfers.values())}
-    if amount and amount not in allowed:
-        return "CONTRADICTORY", f"It names a transfer of this case but gives {amount:,} Tk, which is not what the bank records show; it is not used."
+    # the amount must be that of the transfers the file itself names; the whole theft counts only if it names all of it
+    if amount and amount != sum(amounts_by_ref[r] for r in named):
+        return "CONTRADICTORY", (f"It names {', '.join(named)} but gives {amount:,} Tk; the bank records show "
+                                 f"{sum(amounts_by_ref[r] for r in named):,} Tk for that. It is not used.")
     if not amount and read.get("kind") == "POLICE_REPORT":
         return "INCOMPLETE", "It names the transfer but gives no amount; a police report must match both (NB-M03 1.3), so it is not used."
     return "VERIFIED", "The transfer it names is in the bank records" + (" and its amount matches." if amount else "; it gives no amount.")
@@ -260,6 +275,7 @@ async def _find_seeds(case: dict) -> None:
                       "The sending account is not the caller's: a report from someone else is allowed (City Notice 2), "
                       "but they are told nothing about the account."],
              banks=[tx.get("from_bank"), tx.get("to_bank")])
+    await _weigh_leads(case)
     if transfers:
         await _find_sibling_transfers(case)
         return
@@ -284,6 +300,47 @@ async def _find_seeds(case: dict) -> None:
             step(case["run_key"], case["case_id"], "Several transfers fit the caller's description", ", ".join(hits),
                  reasons=["We do not guess between them; the caller is asked for the transfer id."], unsure=["which transfer is meant"],
                  banks=case["banks"])
+
+
+async def _weigh_leads(case: dict) -> None:
+    """A transfer id met in a file or a side remark proves only that such a payment exists, not that it is part of this theft.
+
+    It joins the case only when the records tie it to the report: it left the caller's own account in the last two days
+    and, if other transfers are already reported, left the same account within the hour of them; or, for a caller who
+    reports for someone else and has named no transfer, its amount is exactly the amount they told us. Anything else
+    is recorded as not part of this report and changes neither the stolen amount nor any freeze.
+    """
+    s, run_key, run_id = case["state"], case["run_key"], _run_id(case["run_key"])
+    transfers = s.setdefault("transfers", {})
+    now = datetime.fromisoformat(city_now(run_key))
+    for lead in s.get("leads", []):
+        if lead["status"] != "NEW":
+            continue
+        tx = await city.transfer(run_id, lead["ref"])
+        if tx is None:
+            lead["status"], why = "UNKNOWN", "no such transfer exists in the bank records"
+        else:
+            at = datetime.fromisoformat(tx["at"])
+            own = tx["from_account"] in s.get("caller_accounts", [])
+            recent = timedelta(0) <= now - at <= timedelta(hours=48)
+            beside = all(tx["from_account"] == t["from_account"] and abs((at - datetime.fromisoformat(t["at"])).total_seconds()) <= 3600
+                         for t in transfers.values())
+            told = not transfers and not s.get("caller_accounts") and s.get("claimed_amount") and tx["amount"] == s["claimed_amount"] and recent
+            if (own and recent and beside) or told:
+                lead["status"] = "ACCEPTED"
+                transfers[tx["ref"]] = tx
+                s["caller_owns"] = s.get("caller_owns", False) or own
+                why = ("it left the caller's own account" + (" within the hour of the reported transfer" if len(transfers) > 1 else " in the last two days")
+                       if own else "its amount is exactly what the caller reported, and they named no other transfer")
+            else:
+                lead["status"] = "NOT_PART"
+                why = ("it did not leave the caller's account" if not own else "it is older than two days" if not recent
+                       else "it left at another time or from another account than the reported transfer")
+        step(run_key, case["case_id"], f"Weighed transfer {lead['ref']} named in {lead['source']}",
+             "added to the report" if lead["status"] == "ACCEPTED" else "not part of this report",
+             reasons=[f"Decision: {why}.", "A transfer id in a file or a remark shows that a payment exists, not that it belongs to this theft."],
+             evidence=[lead["ref"]] if lead["status"] == "ACCEPTED" else [], banks=case["banks"],
+             unsure=[] if lead["status"] != "NOT_PART" else ["why the caller's file names a transfer that is not theirs"])
 
 
 async def _find_sibling_transfers(case: dict) -> None:
@@ -457,7 +514,9 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         have.add(ACCOUNT_CHECK)
     if _statements(case):
         have.add(STATEMENT)
-    if _police_report(case):
+    report = next((f["id"] for f in s.get("files", []) if f.get("kind") == "POLICE_REPORT" and f.get("matches")
+                   and set(f.get("covers", [])) & (set(h.roots) | set(h.inflows))), None)
+    if report:
         have.add(POLICE_REPORT)
     approval = s.get("approvals", {}).get(h.account_id)
     if approval and approval.get("amount", 0) >= want:
@@ -504,8 +563,8 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         evidence.append(h.account_id)
     if STATEMENT in plan.needs:
         evidence += _statements(case)
-    if POLICE_REPORT in plan.needs and _police_report(case):
-        evidence.append(_police_report(case))
+    if POLICE_REPORT in plan.needs and report:
+        evidence.append(report)
     if APPROVAL in plan.needs and approval:
         evidence.append(approval["id"])
     sent = 0
@@ -540,7 +599,7 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
         if rule:
             basis, needs_report = rule["basis"], rule.get("police_report_above", -1) >= 0 and f["amount"] > rule["police_report_above"]
         else:
-            have = {TRACE, ACCOUNT_CHECK} | ({STATEMENT} if _statements(case) else set()) | ({POLICE_REPORT} if _police_report(case) else set())
+            have = {TRACE, ACCOUNT_CHECK} | ({STATEMENT} if _statements(case) else set()) | ({POLICE_REPORT} if _police_report(case, f["account_id"]) else set())
             approval = s.get("approvals", {}).get(f["account_id"])
             if approval:
                 have.add(APPROVAL)
@@ -552,7 +611,7 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
             if STATEMENT in plan.missing:
                 await ask(case, "HOW_IT_HAPPENED", f"{plan.doc_id} needs the caller's statement to confirm the freeze.")
                 continue
-        if needs_report and not _police_report(case):
+        if needs_report and not _police_report(case, f["account_id"]):
             await ask(case, "POLICE_REPORT", f"{basis} needs a police report to make the {f['amount']:,} Tk freeze permanent.")
             asked = s.get("asked", {}).get("POLICE_REPORT")
             if asked in ("NONE",) and not memo.get("told_no_report"):
@@ -574,7 +633,7 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
                              basis=temp["basis"], evidence=evidence, banks=[f["bank"]])
             continue
         if needs_report:
-            evidence.append(_police_report(case))
+            evidence.append(_police_report(case, f["account_id"]))
         tries = sum(1 for a in db.rows("SELECT body FROM actions WHERE run_key=? AND case_id=? AND type='CONFIRM_FREEZE'", (run_key, case_id))
                     if db.loads(a["body"], {}).get("freeze_id") == f["freeze_id"])
         if tries >= 3 or any(db.loads(a["body"], {}).get("freeze_id") == f["freeze_id"] for a in open_actions(case, "CONFIRM_FREEZE")):
@@ -602,7 +661,7 @@ def _snapshot(case: dict, holdings: dict[str, Holding]) -> None:
         nodes.append({"account": h.account_id, "bank": h.bank, "hop": h.hop, "received": h.received, "resting": h.resting,
                       "moved": h.moved, "cash_out": h.cash_out, "frozen": (frozen.get(h.account_id) or {}).get("amount", 0),
                       "freeze_kind": (frozen.get(h.account_id) or {}).get("kind"), "verdict": memo.get("verdict"),
-                      "decision": memo.get("decision"), "via": list(h.inflows), "type": h.info.get("type"), "view": h.view,
+                      "decision": memo.get("decision"), "roots": sorted(h.roots), "via": list(h.inflows), "type": h.info.get("type"), "view": h.view,
                       "signs": (memo.get("suspicious") or [])[:4], "honest": (memo.get("honest") or [])[:3],
                       "unsure": memo.get("unsure") or [], "correction": memo.get("correction")})
         for e in h.out:
@@ -719,10 +778,11 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
 
     seeds = list(s["transfers"].values())
     s["stolen"] = sum(t["amount"] for t in seeds)
-    for f in s.get("files", []):   # a file read before the transfer was known is checked again
-        if f.get("status") in (None, "PENDING_LEDGER_MATCH"):
-            f["status"], why_file = judge_file(f.get("read", {}), s)
-            f["matches"] = f["status"] == "VERIFIED"
+    for f in s.get("files", []):   # judged again whenever the reported transfers change (or were not known yet)
+        status, why_file = judge_file(f.get("read", {}), s)
+        f["covers"] = [r for r in f.get("read", {}).get("transfer_refs", []) if r in s["transfers"]] if status == "VERIFIED" else []
+        if status != f.get("status"):
+            f["status"], f["matches"] = status, status == "VERIFIED"
             step(run_key, case_id, f"Checked the file {f.get('name', f['id'])} against the bank records", f["status"].replace("_", " ").lower(),
                  reasons=[why_file], evidence=[f["id"]] if f["matches"] else [], banks=case["banks"])
     case["stolen"] = s["stolen"]
