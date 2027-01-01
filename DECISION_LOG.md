@@ -171,3 +171,7 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   after a refusal or a release we ask again (asked the Test Runner, R-108 and R-109); (2) money another case holds for the same transfers is never frozen again, and a case
   whose transfers are all in another one closes as DUPLICATE; (3) the city's inbox is read once a city minute; (4) above 25,000 Tk at Neon Bank without a police
   report we do not split a request to get round the rule. Reading: 117 texts in three languages (`tests/reading_corpus.py`), rows 83-86.
+- D30 15:05 (locked) No watch is started that can report nothing in time: a watch that already lasts to the end of the night is not renewed, and none is
+  started with less than 2 city minutes left or after the night (`engine._keep_watch`). Why: the fast run R-114 (3 s per city minute, final code, PostgreSQL) showed
+  renewals in the last minutes and "WATCH_ACCOUNT could not be started: RUN_FINISHED" lines after the end. Rejected: stopping all renewals in the last 9 minutes (money
+  that moves at 6 minutes left can still be reported and the trace extended). Evidence: `backend/tests/test_watching.py` (fails without the rule); `docs/VERIFICATION.md` rows 87-88.

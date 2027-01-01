@@ -835,6 +835,11 @@ async def _keep_watch(case: dict, h: Holding, now: str) -> None:
     w = s.setdefault("watches", {}).get(h.account_id) or {"n": 0, "until": ""}
     if w["until"] and datetime.fromisoformat(w["until"]) - datetime.fromisoformat(now) > timedelta(minutes=RENEW_WATCH):
         return
+    night_ends = (db.row("SELECT ends_at FROM runs WHERE run_key=?", (case["run_key"],)) or {}).get("ends_at")
+    if w["until"] and night_ends and datetime.fromisoformat(w["until"]) >= datetime.fromisoformat(night_ends):
+        return      # the watch in place lasts to the end of the night
+    if minutes_left(case["run_key"]) < 2:
+        return      # a watch takes a minute to start: one asked for now could report nothing we can still act on
     if await issue(case, "WATCH_ACCOUNT", {"account_id": h.account_id, "minutes": 30}, f"watch:{h.account_id}:{w['n']}",
                    "hear at once if the money moves", [h.bank]):
         s["watches"][h.account_id] = {"n": w["n"] + 1, "until": (datetime.fromisoformat(now) + timedelta(minutes=31)).isoformat(timespec="seconds")}

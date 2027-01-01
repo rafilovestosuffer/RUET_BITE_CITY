@@ -141,6 +141,32 @@ def test_a_watch_is_renewed_before_it_ends_by_the_banks_own_end_time_and_not_onc
     assert lines == ["Watching DW-5", "Watching DW-5 (renewed)"]           # each watch is on the record once
 
 
+def test_no_watch_is_renewed_past_the_end_of_the_night_and_none_is_started_in_its_last_minutes():
+    run_key, city = "t:R-473:1", City()          # the night ends at 00:20
+    _theft(run_key)
+    _pending_freeze(run_key, "DW-5", 4777)
+
+    async def steps():
+        engine.city_now = lambda run_key: "2027-01-01T23:50:00+06:00"
+        await engine.advance(run_key, "K-1")
+        first = db.row("SELECT action_id FROM actions WHERE run_key=? AND type='WATCH_ACCOUNT' AND body LIKE ?", (run_key, '%"DW-5"%'))
+        await engine.apply_result(run_key, first["action_id"], {"account_id": "DW-5", "ends_at": "2027-01-02T00:21:00+06:00"})
+        engine.city_now = lambda run_key: "2027-01-02T00:17:00+06:00"      # 4 minutes before the watch ends, 3 before the night does
+        await engine.advance(run_key, "K-1")
+        assert len(city.watches("DW-5")) == 1                   # the watch already lasts to the end: no second one
+        # a watch that ends before the night does is not replaced in the last two minutes either
+        state = load_case(run_key, "K-1")
+        state["state"]["watches"]["DW-5"]["until"] = "2027-01-02T00:19:30+06:00"
+        records.save_case(state)
+        engine.city_now = lambda run_key: "2027-01-02T00:18:30+06:00"
+        await engine.advance(run_key, "K-1")
+        engine.city_now = lambda run_key: "2027-01-02T00:25:00+06:00"      # and nothing after the night is over
+        await engine.advance(run_key, "K-1")
+        assert len(city.watches("DW-5")) == 1
+
+    _play(city, steps)
+
+
 def test_one_transfer_told_by_two_watches_on_the_same_account_is_one_line_in_the_record():
     run_key = "t:R-472:1"
     _theft(run_key)

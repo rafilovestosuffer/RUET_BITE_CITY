@@ -171,3 +171,10 @@ all hidden orders and misread nothing about privacy. Without a model the keyword
 
 A choice looked at and not taken: above 25,000 Tk Neon Bank makes a freeze permanent only with a police report. Two smaller requests would get round that
 rule, so we do not send them; without a report the temporary freeze is renewed and the record says what will end. In 15 of 15 practice cases the report came.
+
+**After the push of 14:39: live runs of the final code on PostgreSQL** (local backend, Test Runner, records in the database)
+
+| # | Finding | Fix |
+|---|---|---|
+| 87 | test-8 at judging speed (R-115, 9 s per city minute): all 8 cases closed, the same outcomes as R-59 (3 RECOVERED, 2 PARTIAL, 3 RELEASE_REFUSED), all 83 events handled, every watch report handled in the minute it came | none needed |
+| 88 | test-8 at 3 s per city minute while test suites ran on the same laptop (R-114): 2 cases not closed in time, one FREEZE_LAPSED event never handled, watches renewed in the last minutes and asked for after the end | Speed and load, not seen at judging speed. The watch part is fixed: no renewal past the end of the night, none in its last 2 minutes (D30) |
