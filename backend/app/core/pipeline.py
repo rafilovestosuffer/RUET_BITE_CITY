@@ -170,10 +170,13 @@ async def handle(run_key: str, n: int) -> None:
         elif kind == "RUN_ENDED":
             db.run("UPDATE runs SET status='ENDED' WHERE run_key=?", (run_key,))
             for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,)):
-                case = load_case(run_key, c["case_id"])
-                case.update(status="CLOSED", outcome=case.get("outcome") or "UNFINISHED", closed_at=event["at"])
-                step(run_key, c["case_id"], "The run ended with this case still open", "not closed in time", banks=case["banks"])
-                save_case(case)
+                async with engine.lock_for(run_key, c["case_id"]):     # wait for a step that is still working on this case,
+                    case = load_case(run_key, c["case_id"])            # or it would write the case back as open afterwards
+                    if case["status"] != "OPEN":
+                        continue
+                    case.update(status="CLOSED", outcome=case.get("outcome") or "UNFINISHED", closed_at=event["at"])
+                    step(run_key, c["case_id"], "The run ended with this case still open", "not closed in time", banks=case["banks"])
+                    save_case(case)
         db.run("UPDATE events SET status='done' WHERE run_key=? AND n=?", (run_key, n))
     except Exception as exc:  # noqa: BLE001 - one bad event must never stop the service
         log.exception("event %s #%s (%s) failed", run_key, n, kind)
