@@ -6,7 +6,8 @@ fault tolerance 20, answers 15, clear story and value 10** (ties are broken by e
 
 ## Before our turn (an organiser starts a problem about 5 minutes earlier)
 
-- Window 1: admin panel on the deployed URL, **Overview**, run picker on the live run.
+- Window 1: admin panel on the deployed URL, **Overview**. After sign-in the panels open on the live run by themselves; if an
+  older run is shown, a green line under the top bar says "R-x has started": press **Show R-x** (or the live chip in the header).
 - Window 2: bank portal (BCB login), **Worklist**. Tab 3: admin **City connection** (outage drill, restart).
 - Tab 4: `docs/architecture.md` on GitHub. Phone timer at 4:00. The owner column of the answers table is filled in.
 
@@ -15,7 +16,7 @@ fault tolerance 20, answers 15, clear story and value 10** (ties are broken by e
 | Time | Line it serves | Say | Show |
 |---|---|---|---|
 | 0:00-0:25 | Story | "That night each of the five banks told the city what went wrong. Golden Hour is one service they all subscribe to, and it answers those five sentences. A customer writes to their own bank; we follow the stolen money across banks and get the right bank to hold only that money. Nobody clicks anything." | Portal worklist of the run that is live now (city time and minutes left in the header) |
-| 0:25-1:30 | Live system | "The model only reads. Code decides." Open one live theft case and walk down: message read into claims, transfer looked up, money traced, each account judged with **how sure**, the bank's own document chosen, the freeze with its evidence ids, and what we were **unsure about**. | Case page: timeline, money map, freezes with the rule id, cost of the case |
+| 0:25-1:30 | Live system | "The model only reads. Code decides." Open one live theft case and walk down: message read into claims, transfer looked up, money traced, each account judged with **how sure**, the bank's own document chosen, the freeze with its evidence ids, and what we were **unsure about**. | Case page, top to bottom: the outcome sentence, **Decisions, account by account** (decision, how sure, why, rule, evidence), the money map; **See the step** on one row jumps into the timeline; steps that arrive while we talk are marked green; **Next case** |
 | 1:30-2:20 | Fault tolerance | "Now we break it." City connection: **Start a 30 second outage** for a bank with an open case (or **Restart backend**). "The request is written before it is sent, with a key. A bank that is down gets the same request again under the same key until it answers, so it can never exist twice." Then: "And when we are wrong: here the service lifted a freeze that the records did not support." | Activity and failures, tab Failures: each row with **What the service did**; Overview panel "When things went wrong"; one RELEASED case |
 | 2:20-3:35 | Engineering decisions | The three decisions below, each with what we rejected, then our limits and what we would improve first. | `docs/DECISIONS.md`, `docs/LIMITS.md` |
 | 3:35-4:00 | Value | "A bank gets one subscription, keeps its own rules, and can review, dispute and correct every decision. From message to first freeze request: under two city minutes at the median. About a fifth of a cent per case." | Overview (the median), LLM cost page |

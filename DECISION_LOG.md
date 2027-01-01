@@ -60,3 +60,17 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   value over from a withdrawn rule (that would invent permissions, see the third review). Evidence:
   `backend/tests/test_ported.py` (12 tests), run R-45 (D12 with no model at all: DW-C12 read by patterns at 23:48, DOEL accepted
   the freeze made under it; record printed by `tools/run_problem.py`, kept in a throw-away SQLite file, not in Postgres).
+- D17 11:50 (locked) Panels reworked for the reader who comes after the run (a judge with the three logins), flow only, same
+  visual design. Measured before: sign-in landed on "All runs" (92 cases of 30 runs mixed, `/api/admin/cases` 1.2 s), a four-bank
+  case page was 5,674 px with the per-account reasons spread over 28 steps, the bank portal showed 15 identical "other bank" rows
+  and labelled "Read the message" as decided by rule, the case list scrolled sideways at 1366 px, and the live-run chip was hidden
+  below 1240 px. Decided: (1) one run at a time: the panels open on the live run, else the newest; runs are named by real start
+  time and case count; (2) a case reads at three depths: outcome sentence, one decision row per account (how sure, why, rule,
+  evidence, link to its step), then the full timeline, where nothing is removed but other banks' steps fold and kinds can be
+  chosen; (3) overviews lead with open cases, then "Worth a review"; (4) every doubt is shown with its account; (5) the demo is a
+  small link on the sign-in page. Rejected: auto-switching the view when a new run starts (a reader would lose their place; a
+  line with one button instead), hiding non-decision steps by default (the rubric asks for every step), a visual redesign.
+  Not done: a "Messages" page for questions answered without a case, and "last city event" on the admin overview (both need
+  `api/admin.py`, which another session was editing). Evidence: checked in the browser at 1366x768 and 1024x768 as admin, BCB and
+  NEON on run R-41 and in demo mode; commits 7238c34, cc90ded, f8e9d7d, b9c7cd0. Plan:
+  `C:\Users\Rafi\.claude\plans\we-are-really-suffering-foamy-swing.md`.

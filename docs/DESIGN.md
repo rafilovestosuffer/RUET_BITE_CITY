@@ -25,7 +25,8 @@ Not everything is a card: key figures sit in one ruled strip, tables sit directl
 
 ## Layout
 Sidebar 232px, deep green, icon and label. Top bar 60px: search, run picker, notifications, profile. Content max 1440.
-Case page: back link, title and status, one-sentence headline, money position bar; then main column (money map, tabs for timeline, evidence, messages, audit) and a 360px side column (summary, freezes and their real status, what the caller was told).
+Case page, three depths (5 seconds, 30 seconds, everything): back link with previous and next case; title, status, headline and money position bar; one outcome sentence (why it ended this way, or what happens next); then full width "Decisions, account by account" (decision, how sure, why, rule, evidence, a button to its step) and the money map; then the tabs (timeline with kinds to choose, evidence, messages, audit) beside a 360px side column (proven and claimed, doubts with their account, freezes and their real status, what the caller was told).
+Both panels open on the live run, else the newest one; "All runs" is the last choice in the run picker. Overviews start with what is open, then "Worth a review" (closed cases that were not a full recovery, refused, linked or unsure), because a reviewer comes after the run.
 
 ## Components
 Buttons: primary green fill, secondary white with border, danger white with red text. Height 36, 30 in tables. Focus ring 2px #286B52 offset 2px.
