@@ -101,10 +101,9 @@ export function shell(page, app, active, reroute, switchDemo) {
   const initials = (session.user.name || session.user.email).split(/\s+/).map(w => w[0]).slice(0, 2).join("").toUpperCase();
   const profile = menu(h("button", { type: "button", class: "me" }, h("span", { class: "avatar" }, initials), h("span", { class: "me-text" }, h("b", {}, session.user.name || session.user.email), h("span", {}, isAdmin() ? "Service admin" : "Fraud officer")), icon("chevron-down", 16)), shut => [h("div", { class: "pad who" }, h("b", {}, session.user.name || "Signed in"), h("span", {}, session.user.email), h("span", {}, isAdmin() ? "Service admin" : `Fraud officer, ${who}`)),
     h("a", { class: "item", href: isAdmin() ? "#/admin/account" : "#/portal/settings", onclick: shut }, icon("settings", 16), "Settings"), h("button", { type: "button", class: "item", onclick: signOut }, icon("log-out", 16), session.demo ? "Leave the demo" : "Sign out")], { label: "Your profile" });
-  const demoSelect = session.demo ? h("select", { class: "demopick", "aria-label": "View demo as", onchange: e => switchDemo(e.target.value) },
-    [["admin", "Demo: Admin"], ...Object.entries(BANKS).map(([k, v]) => [k, `Demo: ${k}`])].map(([v, t]) => h("option", { value: v, selected: v === (session.user.bank_id || "admin") }, t))) : null;
+  const runPick = session.demo ? null : h("label", { class: "inline" }, h("span", {}, "Run"), runs);
   const frame = h("div", { class: "shell" + (prefs.get("slim", false) ? " slim" : "") + (prefs.get("dense", false) ? " dense" : "") }, h("a", { class: "skip", href: "#main", onclick: e => { e.preventDefault(); content.focus(); } }, "Skip to content"), side, h("div", { class: "scrim", onclick: () => open.click() }),
-    h("div", { class: "main" }, h("header", { class: "topbar" }, open, trail, search(), h("label", { class: "inline" }, h("span", {}, "Run"), runs), demoSelect, bell(page), profile), news, content));
+    h("div", { class: "main" }, h("header", { class: "topbar" }, open, trail, search(), runPick, bell(page), profile), news, content));
   fill(app, frame);
   return content;
 }
