@@ -170,3 +170,25 @@ def test_one_transfer_told_by_two_watches_on_the_same_account_is_one_line_in_the
     assert len(db.rows("SELECT id FROM case_steps WHERE run_key=? AND step LIKE 'Watched account DW-5 moved money'", (run_key,))) == 1
     assert advanced == ["K-1", "K-1"]                            # the case is looked at again both times; that changes nothing twice
     assert [e["status"] for e in db.rows("SELECT status FROM events WHERE run_key=? ORDER BY n", (run_key,))] == ["done", "done"]
+
+
+def test_the_reply_language_follows_the_letters_the_caller_wrote_in():
+    """Seen in the records: one Banglish message was labelled "bn" by the model in 3 runs of 8, so the reply changed script."""
+    from app.core import understand
+
+    async def says_bn(*args, **kwargs):
+        return {"intent": "THEFT_REPORT", "language": "bn", "transfer_refs": []}
+
+    async def says_en(*args, **kwargs):
+        return {"intent": "THEFT_REPORT", "language": "en", "transfer_refs": []}
+
+    real = understand.ask_json
+    try:
+        understand.ask_json = says_bn
+        latin = asyncio.run(understand.read_message("sir ami rickshaw chalai. 12 hajar pathaisi, ekhon number bondho", {}))
+        understand.ask_json = says_en
+        bangla = asyncio.run(understand.read_message("আমার একাউন্ট থেকে ৮৫ হাজার টাকা চলে গেছে TX-1234567", {}))
+        english = asyncio.run(understand.read_message("18,500 taka has been stolen from my account", {}))
+    finally:
+        understand.ask_json = real
+    assert latin["language"] == "banglish" and bangla["language"] == "bn" and english["language"] == "en"

@@ -25,7 +25,7 @@ export function sourceOf(s) {
 /** The account a step is about, taken from its own text ("... on NB-6634", "Judged account OH-9829 (OHB)"). */
 const accountOf = s => ((s.step || "").match(/ on ((?:BC|DW|NB|OH|SK)-[^\s,.]+)|^(?:Judged|Watched) account (\S+)/) || []).slice(1).find(Boolean) || "";
 /** What kind of step it is, for the choices above the timeline. */
-const kindOf = s => s.reduced ? "other" : /^Watched account/.test(s.step) ? "watch" : s.detail?.pattern || /^(Closed the case|Opened a case|Replied|Answered)/.test(s.step) ? "decision" : sourceOf(s);
+const kindOf = s => s.reduced ? "other" : /^(Watched account|Watching )/.test(s.step) ? "watch" : s.detail?.pattern || /^(Closed the case|Opened a case|Replied|Answered)/.test(s.step) ? "decision" : sourceOf(s);
 const KINDS = [["all", "All steps"], ["decision", "Decisions"], ["answer", "Bank answers"], ["record", "Bank records"], ["claim", "Read by AI"], ["watch", "Watch reports"]];
 
 /** Requests without an answer are kept apart from freezes: the service stores a freeze only after the bank accepts it. */

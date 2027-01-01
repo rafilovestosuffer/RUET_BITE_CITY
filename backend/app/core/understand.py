@@ -179,6 +179,12 @@ async def read_message(text: str, ctx: dict) -> dict:
     if found is None:
         return fallback_message(text)
     found["transfer_refs"] = sorted(set(found.get("transfer_refs", [])) | set(_TX.findall(text)))
+    # The script is a fact of the text, not a judgement: the same Banglish message was labelled "bn" in 3 runs of 8, and the
+    # reply then came in Bangla letters. Bangla letters mean "bn"; Latin letters are never "bn".
+    if re.search(r"[\u0980-\u09ff]", text):
+        found["language"] = "bn"
+    elif found.get("language") == "bn":
+        found["language"] = "banglish"
     found["by"] = "llm"
     return found
 
