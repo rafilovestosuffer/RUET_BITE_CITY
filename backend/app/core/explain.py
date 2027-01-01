@@ -31,6 +31,16 @@ NOT_OWNER = {
     "banglish": "Apnar report amra peyechi ebong bank er niyom onujayi bebostha niyechi. Account ta apnar nijer na, tai er kono tothyo "
                 "apnake janano jacche na. Account er malik ke ID soho shorashori bank e jogajog korte bolun.",
 }
+SHARED = {     # one closing text can reach several callers of one case, and not all of them own the account
+    "en": "We have handled the report about this transfer under the bank's rules, and the bank has our full report. More than one person "
+          "wrote to us about it, so for privacy this message carries no account details: the account owner can get the full outcome from "
+          "their bank. Please file a police report and keep the transfer id.",
+    "bn": "এই লেনদেনের অভিযোগটি আমরা ব্যাংকের নিয়ম অনুযায়ী দেখেছি, এবং ব্যাংকের কাছে আমাদের পূর্ণ প্রতিবেদন আছে। একাধিক ব্যক্তি এ বিষয়ে লিখেছেন, "
+          "তাই গোপনীয়তার জন্য এই বার্তায় অ্যাকাউন্টের কোনো তথ্য নেই: অ্যাকাউন্টের মালিক তাঁর ব্যাংক থেকে পুরো ফলাফল জানতে পারবেন। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন।",
+    "banglish": "Ei transfer er report ta amra bank er niyom onujayi dekhechi, ebong bank er kache amader purno report ache. Ekadhik bekti e bishoye "
+                "likhechen, tai gopniyotar jonno ei message e account er kono tothyo nei: account er malik tar bank theke puro folafol jante parben. "
+                "Thanay GD korun ebong transfer id rekhe din.",
+}
 OUTCOME_LINE = {
     "RECOVERED": "All of the reported money has been frozen.",
     "PARTIAL": "Part of the reported money has been frozen; the rest could not be frozen.",
@@ -112,7 +122,9 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
     if len(s.get("messages", [])) > 1 and not s.get("all_callers_own"):
         owner = False                        # one closing text may reach several callers: use the least privileged one
     facts = _facts(case, outcome, reasons, unsure)
-    if not owner:
+    if not owner and s.get("caller_owns") and len(s.get("messages", [])) > 1:
+        to_caller = SHARED.get(lang, SHARED["en"])       # the owner and someone else both wrote: true for both, details for neither
+    elif not owner:
         to_caller = NOT_OWNER.get(lang, NOT_OWNER["en"])
     else:
         system = (f"Write the closing message to a bank customer. LANGUAGE RULE, the most important one: write it in "
