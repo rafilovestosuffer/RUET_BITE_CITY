@@ -134,6 +134,14 @@ flowchart LR
 6. **Close.** Temporary freezes are confirmed once their proof is complete. Before the run ends, cases are closed with an
    honest outcome, a message to the caller in their language and a report to the bank.
 
+### Message triage at a glance
+
+![Message triage: from the incoming event, through the intent, to the outcome of the case](docs/images/message-triage.png)
+
+This picture is simplified. In the code, attached files are read after the case is opened, a quarrel over goods is rejected
+inside an opened case, and an escalation is the bank approval asked for before a large freeze. The exact routing is in
+[docs/architecture.md](docs/architecture.md#how-a-message-is-routed).
+
 How each kind of message is routed, a theft step by step, and the job of each module are in
 [docs/architecture.md](docs/architecture.md).
 
