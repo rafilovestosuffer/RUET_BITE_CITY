@@ -99,7 +99,7 @@ enforced in the server's read model.
 
 ## Numbers we can show (local Test Runner, 2027-01-01)
 
-- 12 single cases and 8 problem sets closed with the expected kind of outcome; the two full problems at 9 s per city minute: 21 messages, 13 cases, all closed before the run ended.
+- 12 single cases and 8 problem sets closed with the expected kind of outcome; the two full problems at 9 s per city minute, twice (R-29/R-30 and, after three reviews' fixes, R-44/R-43): 21 messages, 13 cases, all closed before the run ended, same outcomes both times.
 - Median time from a theft message to the first freeze request: 1.7 city minutes over 43 cases (admin Overview; runs at 1 to 9 s per city minute).
 - LLM cost 0.001-0.003 USD per case; 3 calls for a simple theft.
 - A search of every stored text value and the log for phone numbers: 0 (`tools/check_private_logs.py`).

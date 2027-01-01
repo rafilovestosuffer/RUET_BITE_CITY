@@ -18,7 +18,7 @@ Tests are in `backend/tests/` (46 pass at 11:43: `test_core.py`, `test_ported.py
 | 10 | Identity check too weak (one matching amount) | Privacy | Yes | Two different recent amounts or a transfer id are needed | code | VERIFIED_FIXED (no dedicated test; path never seen in a live run) |
 | 11 | Foreign account ids in portal JSON (evidence, results, headline) | Privacy | Yes | Every step field masked; other banks' steps get a fixed status word; closing text hidden from other banks; links only to the bank's own cases | `test_a_bank_sees_other_banks_accounts_only_masked...` | VERIFIED_FIXED |
 | 12 | Phone formats that slipped through; raw one-time codes stored | Privacy | Yes | Wider pattern (country code, brackets, mixed separators, Bangla digits); a code is stored only as a one-way token and compared as such | `test_phone_numbers_are_removed...`; `tools/check_private_logs.py`: 0 hits | VERIFIED_FIXED |
-| 13 | Timed-out request stayed in RETRY | Backend | Yes | `engine.retry_unsent` re-sends the stored body with the original key from the housekeeper | `test_a_timed_out_request_is_really_sent_again...` | VERIFIED_FIXED |
+| 13 | Timed-out request stayed in RETRY | Backend | Yes | `core/outbox.deliver` re-sends the stored body under the original key from its own task (the first fix, `engine.retry_unsent`, was replaced and deleted: see row 23) | `test_a_down_bank_gets_the_stored_request_again...` in `tests/test_resilience.py` | VERIFIED_FIXED |
 | 14 | Action marked DONE before its effects were saved | Backend | Yes | Result stored first, effects applied, DONE last; effects are idempotent on replay | `test_a_result_applied_twice...` | VERIFIED_FIXED |
 | 15 | Result for an unknown action marked done | Backend | Yes | The event fails visibly and is retried up to 5 times by the housekeeper | code | VERIFIED_FIXED (no dedicated test) |
 | 16 | Run identity across cities and restarts | Backend | Already mostly correct | Tag = city address + key; generation per reused run id | earlier runs R-1 reused across tags | PARTIAL: switching city mid-run is not guarded |
@@ -31,6 +31,8 @@ Tests are in `backend/tests/` (46 pass at 11:43: `test_core.py`, `test_ported.py
 
 Also verified today: D1-D12 and test-1..test-8 on the Test Runner; test-7 and test-8 at 9 s per city minute (R-29, R-30) and
 again after these fixes at 3 s (R-35, R-34): 21 messages, 13 cases, all closed.
+At 9 s per city minute again on commit ed9d95f (R-44 test-7, R-43 test-8, 11:30-11:43): 21 messages, 13 cases, all closed, the
+same outcomes as R-29 and R-30, 0 failed model calls. Privacy scan then: 28,290 stored text values and the log, 0 phone numbers.
 
 Not verified anywhere yet: the deployed service, the Evaluator, a restart on the real host, the identity-check path in a live run.
 
