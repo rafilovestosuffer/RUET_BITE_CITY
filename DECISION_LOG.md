@@ -175,3 +175,9 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   started with less than 2 city minutes left or after the night (`engine._keep_watch`). Why: the fast run R-114 (3 s per city minute, final code, PostgreSQL) showed
   renewals in the last minutes and "WATCH_ACCOUNT could not be started: RUN_FINISHED" lines after the end. Rejected: stopping all renewals in the last 9 minutes (money
   that moves at 6 minutes left can still be reported and the trace extended). Evidence: `backend/tests/test_watching.py` (fails without the rule); `docs/VERIFICATION.md` rows 87-88.
+- D31 15:18 (locked, Rafi's request "try all the test ways, also in Postman") The event API answers 400 to an event it cannot store (no run id, or a number that is not
+  whole) and 401 to any wrong key, and never a server error; "Bearer" may be in any case. Why: sent by hand with the right key, `{"kind":"MESSAGE"}` gave a server error
+  and a run id that was a list opened a run of that name in the records. Rejected: answering 200 to everything (the city would believe an event was kept). A failing
+  database still gives an error, so the city sends the event again. Also: money leaving an account with a freeze on it is recorded with the amount that stays frozen
+  (seen in R-115: "OUT 33,242 Tk (CASH)" beside 41,779 Tk frozen read as if frozen money had left; the city's own record showed the freeze in place).
+  Evidence: `backend/tests/test_event_api.py` (4 tests); the same requests against a running copy of this code, 15:13.

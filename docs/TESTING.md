@@ -48,6 +48,14 @@ none with the code after that review. 300 nights in all without a problem.
 - Mother and son writing about one theft in the same second; the same report five times.
 - A lost answer, then a changed rule, then a bank that is down, in one case.
 
+## The event API, as someone meets it with a tool like Postman (`tests/test_event_api.py`)
+
+- A wrong key, no key, an empty key and a key with a strange letter get 401; "Bearer" may be written in any case.
+- A body that is not JSON, not an object, or an event without a run id or a whole number gets 400 and nothing is stored. Before 15:00 on 2027-01-01 an
+  event with only a `kind` got a server error, and one whose run id was a list opened a run with that name: found by sending these requests by hand.
+- The same event twice is stored once and answered 200 both times.
+- Money that leaves an account with a freeze on it: the record line says how much stays frozen, because a freeze holds an amount and not the account.
+
 ## What it does not prove
 
 The simulated banks follow our reading of the documents. Where that reading mattered we asked the Test Runner itself (a second request at Byte City Bank after a
