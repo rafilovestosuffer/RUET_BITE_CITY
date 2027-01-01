@@ -104,3 +104,7 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   a freeze" although a permanent freeze takes about 6 (`engine._decide_and_freeze`, owner: the reliability session); (d) a
   cached or retried reading books no LLM cost to its case (`pipeline.on_message`, early return before the attribution);
   (e) the sign-in page still links to demo data (Rafi's decision, listed above).
+- 12:26 watching session: the 9 s check is done. R-57 (test-7) and R-59 (test-8) ran together at 9 s per city minute on commit
+  39f2970: 5 and 8 cases, all closed, 16 watches in R-59 with no unwatched minute between a watch and its renewal. Also: the reply
+  language follows the letters the caller wrote in (`understand.read_message`; a Banglish message had been labelled "bn" in 3
+  runs of 8). 61 unit tests pass. Checked in the stored records: 22 distinct test messages, 192 of 192 read by the model.
