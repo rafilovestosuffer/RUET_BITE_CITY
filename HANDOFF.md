@@ -87,3 +87,6 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   `backend/tests/test_ported.py` (43 unit tests pass). Live: R-45 (D12, no model at all) froze under DW-C12 read by patterns.
   Seen in R-45 and NOT fixed: with no model the keyword reader gave the Banglish refund-scam message no theft story, so the
   first account was only watched and 26,400 of 30,000 Tk left as cash before the second sign appeared (PARTIAL 3,135).
+- 12:08 watching session (DECISION_LOG D19): accounts are watched while a freeze request is pending, watches are renewed before
+  they end by the bank's own end time, one record line per transfer. `backend/tests/test_watching.py`, 56 unit tests pass.
+  R-54 (test-8 at 3 s) closed all 8 cases. Not done: the same check at 9 s per city minute with test-7 and test-8 together.

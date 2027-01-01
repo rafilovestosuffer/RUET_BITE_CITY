@@ -477,6 +477,31 @@ def _covered(case: dict, account: str) -> int:
     return sum(f["amount"] for f in live) + sum(b.get("amount", 0) for b in pending if b.get("account_id") == account)
 
 
+def _held(case: dict, account: str) -> int:
+    """Money a bank is really holding on an account for this case. A request the bank has not answered holds nothing yet."""
+    live = db.rows("SELECT amount FROM freezes WHERE run_key=? AND case_id=? AND account_id=? AND status IN ('ACTIVE','UNDER_REVIEW')",
+                   (case["run_key"], case["case_id"], account))
+    return sum(f["amount"] for f in live)
+
+
+RENEW_WATCH = 5      # city minutes before a watch ends at which the next one is started: cases are looked at every 3, a watch takes 1 to start
+
+
+async def _keep_watch(case: dict, h: Holding, now: str) -> None:
+    """Have a watch on an account for as long as stolen money there can still move, with no minute unwatched in between.
+
+    The next watch is started before the running one ends; `until` is the bank's own end time once its answer is in
+    (apply_result), and our estimate (1 minute to start + 30) only until then.
+    """
+    s = case["state"]
+    w = s.setdefault("watches", {}).get(h.account_id) or {"n": 0, "until": ""}
+    if w["until"] and datetime.fromisoformat(w["until"]) - datetime.fromisoformat(now) > timedelta(minutes=RENEW_WATCH):
+        return
+    if await issue(case, "WATCH_ACCOUNT", {"account_id": h.account_id, "minutes": 30}, f"watch:{h.account_id}:{w['n']}",
+                   "hear at once if the money moves", [h.bank]):
+        s["watches"][h.account_id] = {"n": w["n"] + 1, "until": (datetime.fromisoformat(now) + timedelta(minutes=31)).isoformat(timespec="seconds")}
+
+
 def _similar_correction(bank: str, pattern: str, signs: list[str], run_key: str, case_id: str) -> dict | None:
     """The newest officer correction that fits this account: same bank, account type, verdict and decision, and at least
     60% of the same signs as the account the officer corrected. A correction about a different situation is left alone."""
@@ -924,13 +949,11 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         await ask(case, "HOW_IT_HAPPENED", "The caller's own account of what happened is needed as a statement and to tell theft from a quarrel.")
     for h in sorted(holdings.values(), key=lambda x: x.hop):
         memo = await _decide_and_freeze(case, h, now, closing)
-        still_moving = h.resting > _covered(case, h.account_id) or (h.received and not h.moved and memo.get("decision") != "NO_FREEZE")
+        # `_covered` counts a freeze request the bank has not answered, so that no second request is sent. For watching
+        # that is not enough: a bank takes about 6 city minutes to answer, and until it holds the money it can still leave.
+        still_moving = h.resting > _held(case, h.account_id) or (h.received and not h.moved)
         if still_moving and not closing and memo.get("decision") != "NO_FREEZE" and h.bank in ("BCB", "DOEL", "NEON", "OHB", "SKY"):
-            watch_no = s.setdefault("watches", {}).get(h.account_id, {"n": 0, "until": ""})
-            if watch_no["until"] < now:
-                if await issue(case, "WATCH_ACCOUNT", {"account_id": h.account_id, "minutes": 30}, f"watch:{h.account_id}:{watch_no['n']}",
-                               "hear at once if the money moves", [h.bank]):
-                    s["watches"][h.account_id] = {"n": watch_no["n"] + 1, "until": (datetime.fromisoformat(now) + timedelta(minutes=31)).isoformat(timespec="seconds")}
+            await _keep_watch(case, h, now)
     _snapshot(case, holdings)
     await _mind_freezes(case, now, closing)
 
@@ -1290,6 +1313,18 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                  evidence=[result["evidence_id"]] if result.get("evidence_id") else [], banks=[bank_of(account)], actor="bank")
         elif kind == "SEND_CODE":
             s["code_sent"] = result.get("code", "")      # already a one-way token (privacy/redact.py)
+        elif kind == "WATCH_ACCOUNT" and result.get("ends_at"):
+            # the bank's own end time replaces our estimate, so the next watch starts before this one really ends
+            account = body["account_id"]
+            w = s.setdefault("watches", {}).setdefault(account, {"n": 1, "until": ""})
+            number = str(body.get("_key", "")).rsplit(":", 1)[-1]
+            renewal = number.isdigit() and int(number) > 0
+            if not number.isdigit() or int(number) >= w["n"] - 1:      # the newest watch on this account, not a late answer for an older one
+                w["until"] = result["ends_at"]
+            say(run_key, case_id, f"Watching {account}" + (" (renewed)" if renewal else ""), f"until {result['ends_at'][11:16]}",
+                reasons=["Every transfer on this account now comes to us as it happens, and the trace is run again at once."
+                         if not renewal else "Stolen money on this account can still move, so the next watch was started before the last one ended."],
+                evidence=[account], banks=[bank_of(account)], actor="system")
         save_case(case)
         # Only now is the action done. If the process dies before this line, the event is replayed and the effects above
         # are applied again: freezes are upserts and statements are stored once per evidence id, so a replay changes nothing.

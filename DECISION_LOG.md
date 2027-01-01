@@ -80,3 +80,16 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   written through itself (same rule as inside a case). "Last city event" on the admin overview was dropped: the line
   "R-x has started" already tells the operator that events arrive. Evidence: R-41 in the browser (admin 13 messages, BCB 5),
   403 for an officer on `/api/admin/messages`, 47 unit tests pass, commit 1d2b6a4.
+- D19 12:08 (locked) An account is watched for as long as a bank does not yet HOLD the stolen money there, and a watch is
+  renewed 5 city minutes before it ends, by the bank's own `ends_at`. Why: in R-43 (9 s per city minute) a freeze request of
+  4,777 Tk was with Doel for 6 city minutes, 355 Tk left in that time and no watch was on the account, because a pending
+  request counted as cover (`engine._covered`); and renewed watches started 1.5 to 4 minutes after the old one had ended
+  (NB-4471: ended 23:41:29, next one active 23:45:34), because the end time was our own estimate and was only checked after
+  it had passed. The statement says money keeps moving whatever the backend does and sets no limit on actions, so a watch
+  costs nothing. `_covered` still decides whether a second freeze request is sent (it is not). Rejected: an LLM planner with
+  a plan-validate-replan loop (every event already ends in `engine.advance`, which re-reads the records and decides again
+  in code; a second planner would add cost and a way to be wrong), any approval click (statement section 10 and the FAQ:
+  no case waits for a click), a new queue or scheduler. Evidence: `backend/tests/test_watching.py` (3 tests, the first fails
+  under the old rule), 56 unit tests pass; R-54 (test-8 at 3 s): 16 watches instead of 12, the four accounts with a pending
+  freeze watched, renewals active 2.9 minutes before the old watch ended (NB-4471: 23:39:14 against 23:42:08), the city
+  accepts two watches on one account, 18 TRANSFER_SEEN with no double line, all 8 cases closed.

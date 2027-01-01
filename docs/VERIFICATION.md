@@ -67,3 +67,11 @@ it was not reproduced a second time by the session that keeps this record.
 Drills run on the local Test Runner: R-41 (test-8 at 3 s: duplicate event, Doel Wallet off for 30 s) and R-42 (test-7 at 9 s:
 duplicate event, restart in the middle): same outcomes as the undisturbed runs R-30 and R-29.
 
+
+## Fourth review: watching (12:00-12:10)
+
+| # | Finding | Rubric | Fix | Evidence | Status |
+|---|---|---|---|---|---|
+| 43 | No watch on an account while its freeze request was still with the bank (R-43: 355 Tk left unseen for 3 city minutes) | Fraud | `engine._held` counts only what a bank holds; the account is watched until then (`engine._keep_watch`) | `test_an_account_is_watched_while_its_freeze_request_is_still_with_the_bank`; R-54 | VERIFIED_FIXED |
+| 44 | Renewed watches started 1.5 to 4 city minutes after the old one ended | Backend | The bank's `ends_at` is stored; the next watch starts 5 city minutes before it | `test_a_watch_is_renewed_before_it_ends...`; R-54: overlap of 2.9 minutes, no gap | VERIFIED_FIXED (at 3 s per city minute; not yet at 9 s) |
+| 45 | Two overlapping watches would write the same transfer twice in a case's record | Product | One line per case, account and transfer (`pipeline.handle`) | `test_one_transfer_told_by_two_watches...`; R-54: 18 events, no double line | VERIFIED_FIXED |
