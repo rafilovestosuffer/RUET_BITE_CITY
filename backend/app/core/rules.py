@@ -303,7 +303,8 @@ def plan_freeze(policy: Policy, amount: int, have: set[str], clock: str, lessons
         plan = FreezePlan(ready=not missing, basis=option["basis"], doc_id=option["doc_id"],
                           kind="TEMPORARY" if option.get("temporary") else "PERMANENT", needs=needs, missing=missing,
                           parts=parts, channel=channel, single_request=bool(option.get("one_request_per_account_per_case")),
-                          why=f"{option['doc_id']} applies to {policy.bank} accounts")
+                          why=f"{option['basis']} applies to {policy.bank} accounts"
+                              + (f" (read together with {option['doc_id']})" if option["doc_id"] != option["basis"] else ""))
         if plan.ready:
             return plan
         if best is None or len(missing) < len(best.missing):

@@ -137,7 +137,7 @@ def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> s
         for key, text in (("frozen", "permanently frozen by the bank"), ("temporary", "held by a temporary freeze that is not yet confirmed"),
                           ("starting", "accepted by the bank but not yet holding"), ("under_review", "under review after a rule change"),
                           ("cash", "taken out as cash before we could act"), ("honest", "with honest receivers, so it was not frozen"),
-                          ("watched", "still in an account we watch but could not freeze"), ("unknown", "moved on where it could not be followed")):
+                          ("watched", "traced to an account but not held there"), ("unknown", "moved on where it could not be followed")):
             if m[key]:
                 lines.append(f"- {m[key]:,} Tk {text}.")
     if unsure:

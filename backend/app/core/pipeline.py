@@ -168,7 +168,8 @@ async def handle(run_key: str, n: int) -> None:
                 if not db.row("SELECT id FROM case_steps WHERE run_key=? AND case_id=? AND step=? AND evidence=?",
                               (run_key, watch["case_id"], what, db.dumps([t["ref"]]))):
                     step(run_key, watch["case_id"], what, f"{t['dir']} {t['amount']:,} Tk ({t.get('other_bank', '')})", evidence=[t["ref"]],
-                         reasons=["The trace is extended at once."], actor="city")
+                         reasons=["Money left the watched account: the trace is extended at once." if t["dir"] == "OUT" else
+                                  "Money came in from elsewhere: it is not part of this theft, and the amount to freeze is unchanged."], actor="city")
                 await advance(run_key, watch["case_id"])
         elif kind == "FREEZE_LAPSED":
             f = db.row("SELECT * FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, event["freeze_id"]))

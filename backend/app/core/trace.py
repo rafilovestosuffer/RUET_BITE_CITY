@@ -160,7 +160,8 @@ def assess(h: Holding, usual: dict | None, city_now: str) -> dict:
     prior = sum(1 for t in before if t.get("other") in senders)
     dealt = [t.get("dealt_before") for t in h.history if t["ref"] in h.inflows and "dealt_before" in t]
     if prior >= 2 or (dealt and all(dealt)):
-        honest.append(f"the sender had paid or been paid by this account before ({prior or 'yes'} earlier transfers)")
+        honest.append("the sender had paid or been paid by this account before "
+                      + (f"({prior} earlier transfers)" if prior else "(the bank's record of the transfer says so)"))
     elif prior == 1:
         honest.append("the sender and this account dealt once before")
 
@@ -204,8 +205,6 @@ def assess(h: Holding, usual: dict | None, city_now: str) -> dict:
     if age_days is not None and age_days <= 90:
         suspicious.append(f"the account is only {age_days} days old")
 
-    if len(suspicious) >= 2:
-        suspicious += notes
     if kind in ("BUSINESS", "MERCHANT", "SHOP", "AGENT") and age_days and age_days > 365 and not any("this month it received" in s for s in suspicious):
         honest.append(f"a {kind.lower()} account {age_days // 365} years old with a steady history")
     if h.received and h.moved == 0 and (now - arrival).total_seconds() >= 20 * 60:
@@ -218,5 +217,5 @@ def assess(h: Holding, usual: dict | None, city_now: str) -> dict:
         verdict = "SUSPECT"
     else:
         verdict = "UNCLEAR"
-    return {"verdict": verdict, "suspicious": suspicious, "honest": honest, "notes": [] if len(suspicious) >= 2 else notes, "age_days": age_days, "type": kind,
+    return {"verdict": verdict, "suspicious": suspicious, "honest": honest, "notes": notes, "age_days": age_days, "type": kind,
             "view": h.view, "assumed_empty_before": h.assumed_empty_before}

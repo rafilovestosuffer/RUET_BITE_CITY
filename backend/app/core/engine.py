@@ -548,7 +548,8 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     want = min(want, room)
 
     if judged["verdict"] == "HONEST":
-        decision, why = "NO_FREEZE", ["The account looks like an honest receiver, and an honest receiver's money is not frozen (City Notice 3)."] + judged["honest"]
+        decision, why = "NO_FREEZE", (["The account looks like an honest receiver, and an honest receiver's money is not frozen (City Notice 3)."]
+                                      + judged["honest"] + [f"Against it, and outweighed: {x}" for x in judged["suspicious"]])
     elif judged["verdict"] == "SUSPECT":
         decision, why = "FREEZE", judged["suspicious"]
     elif h.hop == 1 and story in THEFT_STORY:
@@ -609,7 +610,7 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                     "low": "a real transfer and one warning sign or a report from someone who is not the owner; the freeze can be undone"}[sure]
     else:
         sure, sure_why = "low", "not enough to act on: the account is only watched"
-    why = [f"How sure: {sure} ({sure_why})."] + why
+    why = [f"How sure: {sure} ({sure_why})."] + why + [f"Noted, not counted as a sign (City Notice 2, section 4): {n}." for n in judged.get("notes", [])]
     memo.update({"verdict": judged["verdict"], "decision": decision, "suspicious": judged["suspicious"], "honest": judged["honest"],
                  "unsure": unsure, "bank": h.bank, "hop": h.hop, "sure": sure})
 
@@ -671,9 +672,18 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                     memo["said"] = said + ":esc"
         elif said + ":wait" != memo["said"]:
             memo["said"] = said + ":wait"
-            step(run_key, case_id, f"Freeze at {h.bank} waits for {', '.join(m.replace('_', ' ').lower() for m in plan.missing)}",
-                 "not sent yet", reasons=[f"{plan.doc_id} asks for it, and a request without it would be rejected."] + why,
-                 basis=plan.doc_id, unsure=unsure, banks=[h.bank])
+            quick = policy.temporary if (plan.kind == "PERMANENT" and POLICE_REPORT in plan.missing and STATEMENT not in have
+                                         and (policy.temporary or {}).get("needs_statement")) else None
+            if quick:     # the temporary-freeze document will be used as soon as the statement is in: say so, not "waits for a police report"
+                step(run_key, case_id, f"Freeze at {h.bank} waits for the caller's statement", "not sent yet",
+                     reasons=[f"{quick['doc_id']} allows a temporary freeze tonight without a police report, but it needs the caller's statement, which has been asked for.",
+                              f"{plan.doc_id} would hold the money for good at once, but needs a police report for {want:,} Tk; the report is asked for now "
+                              "because confirming the temporary freeze will need it."] + why,
+                     basis=quick["basis"], unsure=unsure, banks=[h.bank])
+            else:
+                step(run_key, case_id, f"Freeze at {h.bank} waits for {', '.join(m.replace('_', ' ').lower() for m in plan.missing)}",
+                     "not sent yet", reasons=[f"{plan.doc_id} asks for it, and a request without it would be rejected."] + why,
+                     basis=plan.doc_id, unsure=unsure, banks=[h.bank])
         return memo
 
     evidence = list(h.inflows)
@@ -928,7 +938,7 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         why = [f"Reported: {m['reported']:,} Tk. Frozen for good: {m['frozen']:,} Tk. Taken out as cash: {m['cash']:,} Tk."]
         for key, text in (("honest", "reached honest receivers and was not frozen"), ("temporary", "is only temporarily held and does not count as saved"),
                           ("starting", "is in a freeze the bank accepted but that is not yet holding"), ("under_review", "is in a freeze under review after a rule change"),
-                          ("watched", "is still in an account we watched but could not freeze"), ("unknown", "moved on where it could not be followed")):
+                          ("watched", "was traced to an account but is not held there (watched only, or the bank found less than was traced)"), ("unknown", "moved on where it could not be followed")):
             if m[key]:
                 why.append(f"{m[key]:,} Tk {text}.")
         await close(case, outcome, why + ["Closed at the end of the run from the record as it stood."])
@@ -1001,7 +1011,7 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         why = [f"Reported: {m['reported']:,} Tk. Frozen for good: {m['frozen']:,} Tk. Taken out as cash: {m['cash']:,} Tk."]
         for key, text in (("honest", "reached honest receivers and was not frozen"), ("temporary", "is only temporarily held and does not count as saved"),
                           ("starting", "is in a freeze the bank accepted but that is not yet holding"), ("under_review", "is in a freeze under review after a rule change"),
-                          ("watched", "is still in an account we watched but could not freeze"), ("unknown", "moved on where it could not be followed")):
+                          ("watched", "was traced to an account but is not held there (watched only, or the bank found less than was traced)"), ("unknown", "moved on where it could not be followed")):
             if m[key]:
                 why.append(f"{m[key]:,} Tk {text}.")
         await close(case, outcome, why)
@@ -1088,7 +1098,7 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
         return
     needs_statement = bool(rule.get("needs_statement_of_source"))
     if not closing:
-        await ask(case, "SOURCE_OF_MONEY", f"{rule.get('doc_id', 'The bank rule')} " + ("needs" if needs_statement else "is helped by")
+        await ask(case, "SOURCE_OF_MONEY", f"{rule.get('doc_id', 'The bank rule')} " + ("needs" if needs_statement else "has us check")
                   + " the owner's statement of where the frozen money came from.")
     asked_source = s.get("asked", {}).get("SOURCE_OF_MONEY")
     if asked_source in ("PENDING", "LATER") and not force_close and (asked_source == "PENDING" or needs_statement):
@@ -1128,8 +1138,12 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
         reasons.append(f"The owner says the money is {source['kind'].lower().replace('_', ' ')}, but this sender never paid the account before.")
     if source.get("kind") in ("SALE_OF_GOODS", "BUSINESS", "AGENT_CASH") and not (steady or regular):
         claim_fits = False
-        reasons.append("The owner says it is business income, but the account's earlier months do not show such business.")
+        reasons.append({"SALE_OF_GOODS": "The owner says it is the price of a sale, but the account shows no such sales and no earlier dealing with this payer.",
+                        "AGENT_CASH": "The owner says it is an agent's cash-in, but the account's earlier months do not show an agent's business."}
+                       .get(source["kind"], "The owner says it is business income, but the account's earlier months do not show such business."))
     in_theft = bool(stolen_in)
+    if in_theft:
+        reasons.append("The payer reports this same payment as stolen, so the two accounts of one payment contradict each other.")
     release = (regular or steady) and claim_fits and len(judged["suspicious"]) < 2
     if in_theft and len(judged["suspicious"]) >= 1 and not regular:
         release = False
@@ -1261,6 +1275,13 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                      reasons=["A temporary freeze ends by itself unless it is confirmed." if result.get("kind") == "TEMPORARY"
                               else "The money is held until the bank returns it to its owner."],
                      evidence=body["evidence"], basis=body["basis"], banks=[bank], actor=bank)
+            elif result.get("reason") in ("INSUFFICIENT_BALANCE", "DUPLICATE_REQUEST", "FREEZE_ENDED") and db.row(
+                    "SELECT freeze_id FROM freezes WHERE run_key=? AND case_id=? AND account_id=? AND kind='PERMANENT' AND status='ACTIVE' AND amount>=?",
+                    (run_key, case_id, account, body["amount"])):
+                say(run_key, case_id, f"{bank} did not take another freeze on {account}", "not needed: the money is already held for good",
+                     reasons=["This request was a renewal sent while the confirmation was on its way; the freeze was confirmed first.",
+                              f"The bank answered {result.get('reason')}: nothing more can or needs to be frozen here."],
+                     basis=body["basis"], evidence=body["evidence"], banks=[bank], actor=bank)
             else:
                 reason = result.get("reason", "UNKNOWN")
                 memo["lessons"] = sorted(set(memo["lessons"]) | {reason})
@@ -1295,6 +1316,10 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                     db.run("UPDATE freezes SET status='LAPSED', updated=? WHERE run_key=? AND freeze_id=?", (now, run_key, body["freeze_id"]))
                 failure(run_key, case_id, f.get("bank"), "confirm rejected", result.get("reason", ""))
             say(run_key, case_id, f"Confirmation of freeze {body['freeze_id']}", "now permanent" if status == "ACCEPTED" else f"rejected: {result.get('reason')}",
+                 reasons=[f"The bank accepted the evidence under {body['basis']}: the money is held until the bank returns it to its owner."] if status == "ACCEPTED"
+                 else [{"POLICE_REPORT_REQUIRED": "Confirming this amount needs a police report file.", "FREEZE_ENDED": "The temporary freeze had already ended.",
+                        "BASIS_INVALID": "That document does not allow the confirmation or is not in force.",
+                        "EVIDENCE_MISSING": "The rule needs other evidence."}.get(result.get("reason"), str(result.get("reason")))],
                  basis=body["basis"], evidence=body["evidence"], banks=[f.get("bank")] if f else case["banks"], actor=f.get("bank", "bank"))
         elif kind == "RELEASE_FREEZE" and str(body.get("_key", "")).startswith("undo:"):
             u = s.setdefault("undo", {}).setdefault(body["freeze_id"], {"tries": 1, "sent": body.get("evidence", [])})

@@ -313,6 +313,26 @@ def test_a_caller_whose_transfer_was_never_found_is_not_told_the_account_is_not_
     assert to_other == explain.NOT_OWNER["en"]                                # someone reporting for another person still gets the safe text
 
 
+def test_a_recent_sim_change_is_noted_and_never_counted_as_a_warning_sign():
+    """City Notice 2, section 4. Two real signs plus a SIM change must not become the three signs that outweigh an honest history."""
+    from app.core.trace import Holding, assess
+
+    now = at(30)
+    shop = Holding(account_id="BC-9000", bank="BCB", hop=2, arrival=at(1), inflows={"TX-9": 30000}, senders={"TX-9": "NB-1"}, received=30000,
+                   moved=29000, resting=1000, first_out_minutes=5,
+                   info={"type": "BUSINESS", "opened": "2018-01-01", "sim_changed": "2026-12-31", "balance": 1000, "freezes": [],
+                         "monthly": [{"month": "2026-11", "in": 5000, "out": 5000, "count": 9}, {"month": "2026-12", "in": 5000, "out": 5000, "count": 9},
+                                     {"month": "2027-01", "in": 40000, "out": 39000, "count": 3}]},
+                   history=[{"ref": "TX-7", "at": "2026-12-05T11:00:00+06:00", "dir": "IN", "amount": 2500, "other": "NB-1", "other_bank": "NEON"},
+                            {"ref": "TX-8", "at": "2026-12-19T11:00:00+06:00", "dir": "IN", "amount": 2500, "other": "NB-1", "other_bank": "NEON"},
+                            move("TX-9", 1, "IN", 30000, "NB-1")])
+    judged = assess(shop, None, now)
+    assert len(judged["suspicious"]) == 2 and not any("SIM" in x for x in judged["suspicious"])
+    assert judged["notes"] and "SIM" in judged["notes"][0]
+    assert judged["verdict"] == "HONEST"                       # a receiver the sender has paid before is not frozen because its owner lost a phone
+    assert "SIM_CHANGED" not in sign_codes(judged)
+
+
 # ---- four situations for the tracer ---------------------------------------------------------------------
 
 def at(minute: int) -> str:
