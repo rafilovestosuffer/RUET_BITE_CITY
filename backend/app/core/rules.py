@@ -71,7 +71,7 @@ def policy_for(bank: str, city_date: str, run_key: str | None = None, barred: se
         card = d["card"]
         f = card.get("freeze") or {}
         basis = f.get("basis_to_cite") or d["doc_id"]
-        if f.get("applies") and basis not in (barred or set()):
+        if f.get("applies") and f.get("needs_trace") and basis not in (barred or set()):   # a fraud freeze always rests on a trace
             option = {**f, "doc_id": d["doc_id"], "basis": basis}
             if f.get("temporary"):
                 p.temporary = option

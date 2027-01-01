@@ -214,9 +214,14 @@ async function portalDocuments() {
   const root = await shell(PORTAL_LINKS, "#/portal/documents", "Bank documents", "Your bank's manuals, circulars and notices as the service reads them. Read only.");
   try {
     const docs = await api("/portal/documents");
-    root.replaceChildren(h("div", { class: "panel" }, table(["Document", "Type", "In force from", "Status", "What the service understood"],
-      docs.map(d => ({ cells: [h("div", {}, h("b", { class: "mono" }, d.doc_id), h("div", {}, d.title)), chip((d.doc_type || "").toLowerCase()), d.effective,
-        chip(d.in_force ? "in force" : "replaced or not yet in force", d.in_force ? "good" : ""), h("span", { class: "soft small" }, d.summary)] })))));
+    const viewer = h("dialog", { style: "width:min(760px,94vw)" });
+    const read = d => { viewer.replaceChildren(h("h2", {}, `${d.doc_id}: ${d.title}`), h("pre", { class: "text", style: "max-height:60vh;overflow:auto" }, d.text),
+      h("div", { style: "height:10px" }), h("button", { onclick: () => viewer.close() }, "Close")); viewer.showModal(); };
+    root.replaceChildren(viewer, h("div", { class: "note" }, "Read only. Documents are issued by your bank and the City Banking Office; the service cannot change them. Only fraud documents can allow a freeze; all others are used to answer customer questions."),
+      h("div", { class: "panel" }, table(["Document", "Issuer", "Type", "In force from", "Status", "The service uses it for", "What the service understood", ""],
+      docs.map(d => ({ cells: [h("div", {}, h("b", { class: "mono" }, d.doc_id), h("div", {}, d.title)), chip(d.issuer, "brand"), chip((d.doc_type || "").toLowerCase()), d.effective,
+        chip(d.in_force ? "in force" : "replaced or not yet in force", d.in_force ? "good" : ""), d.used_for.map(u => chip(u, u.startsWith("answering") ? "" : "info")),
+        h("span", { class: "soft small" }, d.summary), h("button", { class: "mini", onclick: () => read(d) }, "Read")] })))));
   } catch (e) { root.replaceChildren(h("div", { class: "note warn" }, e.message)); }
 }
 

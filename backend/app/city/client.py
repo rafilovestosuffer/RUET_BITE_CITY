@@ -32,8 +32,10 @@ def city_settings() -> tuple[str, str]:
     return url.rstrip("/"), key
 
 
-def city_tag(url: str | None = None) -> str:
-    return hashlib.sha1((url or city_settings()[0]).encode()).hexdigest()[:8]
+def city_tag() -> str:
+    """One city server with one key. Run ids such as R-1 repeat across servers, so every run is stored under this tag."""
+    url, key = city_settings()
+    return hashlib.sha1(f"{url}|{key}".encode()).hexdigest()[:8]
 
 
 class City:

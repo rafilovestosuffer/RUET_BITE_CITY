@@ -19,7 +19,11 @@ async def main() -> None:
     p.add_argument("--spm", type=int, default=2)
     p.add_argument("--url", default="http://host.docker.internal:9000/events")
     p.add_argument("--nowait", action="store_true")
+    p.add_argument("--report", action="store_true", help="only print the record of an existing run id, e.g. R-7")
     args = p.parse_args()
+    if args.report:
+        report(args.problem, await city.run(args.problem))
+        return
     run_id = await city.start_run(args.problem, args.url, args.spm)
     print("started", args.problem, "as", run_id)
     if args.nowait:

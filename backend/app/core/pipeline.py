@@ -103,8 +103,8 @@ async def catch_up(run_key: str) -> int:
 # ---- handling ----------------------------------------------------------------------------------
 
 async def handle(run_key: str, n: int) -> None:
-    if not db.run("UPDATE events SET status='working' WHERE run_key=? AND n=? AND status IN ('new','working')", (run_key, n)):
-        return
+    if not db.run("UPDATE events SET status='working' WHERE run_key=? AND n=? AND status='new'", (run_key, n)):
+        return   # another task already took this event
     event = db.loads(db.row("SELECT payload FROM events WHERE run_key=? AND n=?", (run_key, n))["payload"])
     run_id, kind = event["run_id"], event["kind"]
     try:
@@ -154,9 +154,10 @@ async def handle(run_key: str, n: int) -> None:
         failure(run_key, None, None, f"event {kind} #{n} failed", f"{type(exc).__name__}: {exc}")
 
 
-async def advance(run_key: str, case_id: str, force_close: bool = False) -> None:
+async def advance(run_key: str, case_id: str, force_close: bool = False, last_call: bool = False) -> None:
     run = db.row("SELECT swept FROM runs WHERE run_key=?", (run_key,)) or {}
-    await engine.advance(run_key, case_id, closing=(run.get("swept") or 0) >= 2, force_close=force_close)
+    swept = run.get("swept") or 0
+    await engine.advance(run_key, case_id, closing=swept >= 2, force_close=force_close or swept >= 3, last_call=last_call or swept >= 4)
 
 
 def _name_tokens(*names: str) -> set[str]:
@@ -192,7 +193,12 @@ async def on_message(run_key: str, m: dict) -> None:
            " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
            (run_key, m["id"], m["bank"], customer["id"], customer["name"], db.dumps(customer.get("accounts", [])), m["text"],
             m.get("transfer_ref"), db.dumps(m.get("attachments", [])), m["at"]))
-    if db.row("SELECT handled FROM messages WHERE run_key=? AND message_id=?", (run_key, m["id"]))["handled"]:
+    known = db.row("SELECT handled, case_id FROM messages WHERE run_key=? AND message_id=?", (run_key, m["id"]))
+    if known["handled"]:
+        return
+    if known["case_id"]:   # we stopped after opening its case (a restart): carry on with the case, do not start again
+        db.run("UPDATE messages SET handled='case' WHERE run_key=? AND message_id=?", (run_key, m["id"]))
+        await advance(run_key, known["case_id"])
         return
     ctx = {"run_key": run_key, "message_id": m["id"]}
     read = await read_message(m["text"], ctx)
@@ -394,15 +400,19 @@ async def housekeeping() -> None:
             for run in db.rows("SELECT * FROM runs WHERE status='RUNNING'"):
                 run_key, left = run["run_key"], engine.minutes_left(run["run_key"])
                 open_cases = [c["case_id"] for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,))]
-                if left <= 2.5 and run["swept"] < 3:
+                if left <= 1.5 and run["swept"] < 4:      # last call: close whatever is still open
+                    db.run("UPDATE runs SET swept=4 WHERE run_key=?", (run_key,))
+                    for case_id in open_cases:
+                        spawn(advance(run_key, case_id, force_close=True, last_call=True))
+                elif left <= 4 and run["swept"] < 3:      # close every case that is not waiting for a bank's answer
                     db.run("UPDATE runs SET swept=3 WHERE run_key=?", (run_key,))
                     for case_id in open_cases:
                         spawn(advance(run_key, case_id, force_close=True))
-                elif left <= 7 and run["swept"] < 2:
+                elif left <= 9 and run["swept"] < 2:      # confirm temporary freezes; no new request that cannot finish
                     db.run("UPDATE runs SET swept=2 WHERE run_key=?", (run_key,))
                     for case_id in open_cases:
                         spawn(advance(run_key, case_id))
-                elif time.time() - _last_tick.get(run_key, 0) >= max(3.0, 3 * (run["spm"] or 9)) and run["swept"] < 3:
+                elif time.time() - _last_tick.get(run_key, 0) >= max(3.0, 3 * (run["spm"] or 9)):
                     _last_tick[run_key] = time.time()
                     for case_id in open_cases:
                         spawn(advance(run_key, case_id))

@@ -79,11 +79,17 @@ def remove_notice(notice_id: int, user: dict = Depends(officer_only)) -> dict:
 def documents(user: dict = Depends(officer_only)) -> list[dict]:
     """The bank's own documents in force today. Read only: documents are changed by the bank through the city, not here."""
     today = time.strftime("%Y-%m-%d")
-    live = {d["doc_id"] for d in in_force(user["bank_id"], today)}
-    rows = db.rows("SELECT d.doc_id, d.title, d.effective, d.replaces, c.card FROM documents d JOIN rule_cards c USING (doc_id) WHERE d.issuer=? ORDER BY d.effective DESC",
-                   (user["bank_id"],))
-    return [{"doc_id": r["doc_id"], "title": r["title"], "effective": r["effective"], "replaces": r["replaces"], "in_force": r["doc_id"] in live,
-             "summary": db.loads(r["card"], {}).get("summary", ""), "doc_type": db.loads(r["card"], {}).get("doc_type")} for r in rows]
+    live = {d["doc_id"] for d in in_force(user["bank_id"], today) + in_force("CITY", today)}
+    rows = db.rows("SELECT d.doc_id, d.issuer, d.title, d.effective, d.replaces, d.text, c.card FROM documents d JOIN rule_cards c USING (doc_id)"
+                   " WHERE d.issuer IN (?, 'CITY') ORDER BY d.issuer, d.effective DESC", (user["bank_id"],))
+    out = []
+    for r in rows:
+        card = db.loads(r["card"], {})
+        used_for = [k for k in ("freeze", "confirm", "release", "channel") if (card.get(k) or {}).get("applies")] if r["issuer"] != "CITY" else []
+        out.append({"doc_id": r["doc_id"], "issuer": r["issuer"], "title": r["title"], "effective": r["effective"], "replaces": r["replaces"],
+                    "in_force": r["doc_id"] in live, "summary": card.get("summary", ""), "doc_type": card.get("doc_type"),
+                    "used_for": used_for or ["answering questions only"], "text": r["text"] or "(scanned document: see the summary)"})
+    return out
 
 
 @router.get("/corrections")

@@ -10,6 +10,7 @@ import logging
 from datetime import datetime, timedelta
 
 from ..city.client import CityError, city
+from ..privacy.redact import scrub
 from ..store import db
 from . import explain
 from .records import city_now, failure, load_case, new_case, save_case, step
@@ -151,7 +152,7 @@ async def take_in_file(case: dict, att: dict) -> None:
         return
     try:
         pdf = await city.file(_run_id(case["run_key"]), att["id"])
-        read = await read_file(pdf, {"run_key": case["run_key"], "case_id": case["case_id"]})
+        read = scrub(await read_file(pdf, {"run_key": case["run_key"], "case_id": case["case_id"]}))
     except Exception as exc:  # noqa: BLE001
         read = {"kind": "OTHER", "transfer_refs": [], "amount": 0, "summary": f"File could not be read ({type(exc).__name__}).", "unread": True}
     known = set(s.get("transfers", {})) | {n for node in s.get("map", {}).get("nodes", []) for n in node.get("via", [])}
@@ -239,8 +240,11 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                      (run_key, h.account_id, case_id))
     if linked:
         judged["suspicious"].append(f"money from {len(linked)} other reported theft(s) reached this account")
-        if judged["verdict"] != "HONEST" or len(judged["suspicious"]) >= 3:
-            judged["verdict"] = "SUSPECT"
+    if any(s["accounts"].get(sender, {}).get("verdict") == "SUSPECT" for sender in h.senders.values()):
+        judged["suspicious"].append("the money came straight from an account that shows the signs of a pass-through account")
+    honest_strong = judged["verdict"] == "HONEST"
+    if len(judged["suspicious"]) >= 3 or (len(judged["suspicious"]) >= 2 and not honest_strong):
+        judged["verdict"] = "SUSPECT"   # one sign proves nothing (City Notice 3); two are needed, three to outweigh an honest history
     story = s.get("story", "NOT_STATED")
     frozen_here = _covered(case, h.account_id)
     want = max(h.resting - frozen_here, 0)
@@ -253,16 +257,19 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         decision, why = "NO_FREEZE", ["The account looks like an honest receiver, and an honest receiver's money is not frozen (City Notice 3)."] + judged["honest"]
     elif judged["verdict"] == "SUSPECT":
         decision, why = "FREEZE", judged["suspicious"]
-    elif h.hop == 1 and story in THEFT_STORY and (s.get("caller_owns") or judged["suspicious"]):
-        decision, why = "FREEZE", ["The caller reports theft of this transfer and the records show it reached this account.",
+    elif h.hop == 1 and (story in THEFT_STORY or judged["suspicious"]):
+        # the first account: the transfer is real, the story is one of theft, and the receiver does not look honest
+        decision, why = "FREEZE", ["The reported transfer exists in the bank records and reached this account.",
+                                   "The caller describes a theft, and nothing in the account's history marks it as an honest receiver.",
                                    "A freeze of reported money needs only a light check and can be undone (City Notice 2)."] + judged["suspicious"]
-    elif judged["suspicious"]:
-        decision, why = "FREEZE", judged["suspicious"] + ["Only one warning sign: the freeze is kept as small as the traced amount and reviewed."]
-    elif h.hop == 1 and _asked(case, "HOW_IT_HAPPENED") and s["asked"]["HOW_IT_HAPPENED"] != "PENDING":
+    elif h.hop == 1 and _asked(case, "HOW_IT_HAPPENED") and s["asked"]["HOW_IT_HAPPENED"] != "PENDING" and story not in NOT_THEFT:
         decision, why = "FREEZE", ["No warning signs on the account, but the caller's report stands after being asked how it happened.",
                                    "A freeze of reported money can be undone (City Notice 2)."]
+    elif h.hop == 1:
+        decision, why = "WATCH", ["The caller has not yet said how the money left, and the account shows no warning sign; we ask before freezing."]
     else:
-        decision, why = "WATCH", ["Not enough to act on yet: no warning signs on this account."]
+        decision, why = "WATCH", ["A later account needs two warning signs before its money is frozen (one sign proves nothing, City Notice 3)."]
+                                 + judged["suspicious"]
     pattern = f"{decision}|{h.bank}|{(kind or '?').upper()}|{judged['verdict']}"
     fix = db.row("SELECT * FROM corrections WHERE bank=? AND pattern=? ORDER BY id DESC LIMIT 1", (h.bank, pattern))
     if fix and not (fix["run_key"] == run_key and fix["case_id"] == case_id):
@@ -480,7 +487,7 @@ def _totals(case: dict) -> tuple[int, int, int]:
     return permanent, max(temporary, 0), cash
 
 
-async def advance_theft(case: dict, closing: bool = False, force_close: bool = False) -> None:
+async def advance_theft(case: dict, closing: bool = False, force_close: bool = False, last_call: bool = False) -> None:
     s, run_key, case_id = case["state"], case["run_key"], case["case_id"]
     now = city_now(run_key)
     await _find_seeds(case)
@@ -560,6 +567,9 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         await close(case, "REJECTED", ["The account that received the transfer is an honest, established receiver.",
                                        "Nothing in the records supports a theft, so nothing was frozen."],
                     unsure=["whether the caller and the receiver have a private dispute"])
+        return
+    if force_close and not last_call and any(a["type"] in ("REQUEST_FREEZE", "CONFIRM_FREEZE") for a in waiting):
+        save_case(case)      # a bank is still answering: wait for the final sweep so the outcome is the true one
         return
     if settled or force_close:
         if permanent >= s["stolen"] > 0:
@@ -682,14 +692,14 @@ async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] 
     save_case(case)
 
 
-async def advance(run_key: str, case_id: str, closing: bool = False, force_close: bool = False) -> None:
+async def advance(run_key: str, case_id: str, closing: bool = False, force_close: bool = False, last_call: bool = False) -> None:
     async with lock_for(run_key, case_id):
         case = load_case(run_key, case_id)
         if not case:
             return
         try:
             if case["kind"] == "THEFT":
-                await advance_theft(case, closing, force_close)
+                await advance_theft(case, closing, force_close, last_call)
             elif case["kind"] == "RELEASE":
                 await advance_release(case, closing, force_close)
         except CityError as exc:
