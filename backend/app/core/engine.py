@@ -139,6 +139,9 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
         s["claimed_amount"] = read["amount"]
     if info == "ONE_TIME_CODE":
         s["code_given"] = read.get("code", "")
+    if info == "RECENT_ACTIVITY":
+        s["activity_told"] = {"amounts": list(read.get("amounts", [])) + ([read["amount"]] if read.get("amount") else []),
+                              "refs": read.get("transfer_refs", [])}
     step(case["run_key"], case["case_id"], f"Caller's answer for {info}", read.get("summary", ""),
          evidence=[answer.get("evidence_id")], reasons=["A statement is a claim; it is checked against the bank records."],
          banks=case["banks"], detail={"read": read})
@@ -650,6 +653,57 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
 
 # ---- release ----------------------------------------------------------------------------------
 
+async def _identity_check(case: dict, account_id: str, bank: str, force_close: bool) -> bool:
+    """The full check of City Notice 2 for someone whose login does not own the account.
+
+    They must give the one-time code sent to the account's registered phone AND describe its recent activity
+    correctly. If the SIM was changed in the last 72 hours the code proves nothing, and only what they know
+    about the account counts. Returns True once the check is passed; closes the case if it fails.
+    """
+    s, run_key, case_id = case["state"], case["run_key"], case["case_id"]
+    ident = s.setdefault("identity", {"status": "PENDING"})
+    if ident["status"] == "PASSED":
+        return True
+    if not ident.get("code_requested"):
+        if await issue(case, "SEND_CODE", {"account_id": account_id}, f"code:{account_id}", "identity check", [bank]):
+            ident["code_requested"] = True
+            step(run_key, case_id, "Sent a one-time code to the phone registered on the account", "waiting (1 city minute)",
+                 reasons=["The account is not in the caller's login. A release needs a full identity check (City Notice 2):",
+                          "the code sent to the registered phone and a correct account of the recent activity."], banks=[bank])
+    await ask(case, "RECENT_ACTIVITY", "Part of the full identity check: what the person knows about the account.")
+    if s.get("code_sent"):
+        await ask(case, "ONE_TIME_CODE", "Part of the full identity check: the code sent to the registered phone.")
+    answers = [s.get("asked", {}).get(k) for k in ("ONE_TIME_CODE", "RECENT_ACTIVITY")]
+    if (None in answers or "PENDING" in answers) and not force_close:
+        save_case(case)
+        return False
+    info = await city.account(_run_id(run_key), account_id) or {}
+    recent = (await city.account_transfers(_run_id(run_key), account_id))[:10]
+    told = s.get("activity_told", {"amounts": [], "refs": []})
+    knows = bool(set(told["amounts"]) & {t["amount"] for t in recent}) or bool(set(told["refs"]) & {t["ref"] for t in recent})
+    code_ok = bool(s.get("code_given")) and s.get("code_given") == s.get("code_sent")
+    changed = info.get("sim_changed")
+    sim_recent = bool(changed) and (datetime.fromisoformat(city_now(run_key)) -
+                                    datetime.fromisoformat(changed if "T" in changed else changed + "T00:00:00+06:00")).total_seconds() <= 72 * 3600
+    passed = knows and (code_ok or sim_recent)
+    s.pop("code_sent", None)
+    s.pop("code_given", None)      # the code has done its job; it is not kept
+    reasons = ["The code matches the one sent to the registered phone." if code_ok else "No correct code was given.",
+               "The recent activity described matches the bank records." if knows else "The recent activity described does not match the bank records."]
+    if sim_recent:
+        reasons.append("The SIM on this account was changed in the last 72 hours, so a correct code proves nothing; only knowledge of the account counts.")
+    ident["status"] = "PASSED" if passed else "FAILED"
+    step(run_key, case_id, "Identity check for a caller who is not the account's login", "passed" if passed else "failed",
+         reasons=reasons, evidence=[account_id] + _statements(case), basis="CN-02", banks=[bank],
+         unsure=["a recent SIM change alone is not a sign of fraud"] if sim_recent and passed else [])
+    if not passed:
+        await close(case, "RELEASE_REFUSED", ["The caller is not the account's owner and did not pass the full identity check.",
+                                              "Nothing about the account was shared."], evidence=[account_id] + _statements(case))
+        return False
+    s["caller_owns"] = True
+    return True
+
+
 async def advance_release(case: dict, closing: bool = False, force_close: bool = False) -> None:
     s, run_key, case_id = case["state"], case["run_key"], case["case_id"]
     if case["status"] != "OPEN":
@@ -659,6 +713,8 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
     account_id, bank = target["account_id"], target["bank"]
     policy = policy_for(bank, now[:10], run_key)
     rule = policy.release or {}
+    if not s.get("caller_owns") and target.get("view") == "FULL" and not await _identity_check(case, account_id, bank, force_close):
+        return
     if rule.get("needs_statement_of_source", True) or True:
         await ask(case, "SOURCE_OF_MONEY", f"{rule.get('doc_id', 'The bank rule')} needs the owner's statement of where the frozen money came from.")
     if s.get("asked", {}).get("SOURCE_OF_MONEY") == "PENDING" and not force_close:

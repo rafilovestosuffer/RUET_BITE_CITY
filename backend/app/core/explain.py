@@ -51,6 +51,9 @@ def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> s
     if unsure:
         lines.append("Not certain: " + "; ".join(unsure[:3]))
     lines.append("Returning frozen money to its owner is done by the bank, not by this service.")
+    first = db.row("SELECT text FROM messages WHERE run_key=? AND case_id=? ORDER BY at LIMIT 1", (case["run_key"], case["case_id"]))
+    if first:
+        lines.append("The customer's own words (answer in the same language and script): " + first["text"][:300])
     return "\n".join(lines)
 
 
@@ -62,7 +65,8 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
     if not owner and outcome not in ("DUPLICATE",):
         to_caller = NOT_OWNER.get(lang, NOT_OWNER["en"])
     else:
-        system = (f"Write the closing message to a bank customer in {LANGUAGE.get(lang, 'plain English')}. At most 90 words, kind and plain. "
+        system = (f"Write the closing message to a bank customer. Language: {LANGUAGE.get(lang, 'plain English')}; never switch to another "
+                  "language. At most 90 words, kind and plain. "
                   "Use only the facts given. Do not promise a refund. Do not name other people or show other people's account numbers or balances. Do not describe the other party's account (its age, type, history or owner); you may refer to the customer's own past payments. "
                   "Say what was decided, why in one sentence, and what the customer should do next (for a theft: file a police report and keep the "
                   "transfer id; for a refusal: what would change the decision).")

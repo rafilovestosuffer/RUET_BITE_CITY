@@ -325,7 +325,9 @@ async def release_intake(run_key: str, m: dict, read: dict) -> str:
         for f in (info or {}).get("freezes", []) + (info or {}).get("own_freezes", []):
             if f.get("status") in ("STARTING", "ACTIVE", "UNDER_REVIEW"):
                 frozen.append({**f, "bank": info["bank"], "owned": account in own, "view": info.get("view")})
-    mine = [f for f in frozen if f["owned"]] or [f for f in frozen if f["view"] == "LIMITED"]
+    # own accounts first; then a frozen account the caller names: at a connected bank it needs the full identity check,
+    # at a bank that is not connected nobody can be shown to own it and the records decide
+    mine = [f for f in frozen if f["owned"]] or [f for f in frozen if f["account_id"] in foreign]
     if not mine:
         text = PRIVATE_REPLY.get(lang, PRIVATE_REPLY["en"]) if frozen or foreign else NO_FREEZE_REPLY.get(lang, NO_FREEZE_REPLY["en"])
         await city.reply(run_id, m["id"], text)
@@ -336,13 +338,15 @@ async def release_intake(run_key: str, m: dict, read: dict) -> str:
     target = max(mine, key=lambda f: f["amount"])
     case_id = await city.open_case(run_id, [m["id"]])
     db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
-    state = {"language": lang, "freeze": {k: target.get(k) for k in ("freeze_id", "account_id", "amount", "kind", "basis", "bank")},
+    state = {"language": lang, "freeze": {k: target.get(k) for k in ("freeze_id", "account_id", "amount", "kind", "basis", "bank", "view")},
              "caller_accounts": own, "caller_owns": target["owned"], "messages": [m["id"]]}
     case = new_case(run_key, case_id, "RELEASE", target["bank"], customer["id"], state, read.get("summary", "")[:140])
     case["banks"] = sorted({m["bank"], target["bank"]})
     save_case(case)
     step(run_key, case_id, "Opened a case", f"release request for freeze {target['freeze_id']} ({target['amount']:,} Tk on {target['account_id']})",
-         reasons=["The caller owns the frozen account." if target["owned"] else f"{target['bank']} is not connected, so ownership cannot be shown; the records decide.",
+         reasons=["The caller owns the frozen account." if target["owned"] else
+                  (f"{target['bank']} is not connected, so ownership cannot be shown; the records decide." if target["view"] == "LIMITED"
+                   else "The account is not in the caller's login: the full identity check of City Notice 2 comes first."),
                   "A release needs a full check: owning the account is not enough, the explanation must match the records."],
          unsure=[] if target["owned"] else ["who owns the account"], message_id=m["id"], banks=case["banks"])
     await advance(run_key, case_id)
