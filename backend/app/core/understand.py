@@ -189,13 +189,28 @@ async def read_message(text: str, ctx: dict) -> dict:
     return found
 
 
+# Where an account owner says frozen money came from, in plain words. It is only a claim: a release still needs the records
+# to agree (for pay, rent or family money the sender must have paid this account before; for sales the account must show them).
+_SOURCES = (("SALARY", ("salary", "beton", "বেতন", "tuition", "tution", "porai", "পড়াই", "mojuri", "মজুরি", "wage", "chakri", "চাকরি")),
+            ("RENT", ("rent", "bhara", "vara", "ভাড়া")),
+            ("SALE_OF_GOODS", ("bikri", "bechsi", "bechechi", "becha", "sold", "sale", "বিক্রি", "বেচ")),
+            ("FAMILY", ("bidesh", "remittance", "abroad", "বিদেশ", "baba", "bhai", "chele", "meye", "family", "poribar", "পরিবার")),
+            ("LOAN", ("loan", "dhar", "ধার", "ঋণ")),
+            ("AGENT_CASH", ("agent", "cash in", "এজেন্ট")),
+            ("BUSINESS", ("business", "babsha", "bebsha", "ব্যবসা", "dokan", "দোকান", "customer", "kreta", "supplier")))
+
+
+def _source(low: str) -> str:
+    return next((kind for kind, words in _SOURCES if any(w in low for w in words)), "NOT_STATED")
+
+
 async def read_statement(asked: str, text: str, ctx: dict) -> dict:
     found = await ask_json("read_statement", STATEMENT_SYSTEM, f"Question asked: {asked}\nAnswer: {text[:3000]}",
                            STATEMENT_SCHEMA, ctx=ctx, max_tokens=400)
     if found is None:
         base = fallback_message(text)
         digits = re.findall(r"\b\d{4,8}\b", text.translate(_BN_DIGITS))
-        found = {"story": base["story"], "source_of_money": "NOT_STATED", "payer_described": "", "transfer_refs": base["transfer_refs"],
+        found = {"story": base["story"], "source_of_money": _source(text.lower()), "payer_described": "", "transfer_refs": base["transfer_refs"],
                  "amount": base["amount"], "amounts": [int(d) for d in digits], "code": digits[0] if digits else "",
                  "summary": "(read by rules)", "by": "rules"}
     return found

@@ -164,6 +164,9 @@ def test_without_a_model_a_relatives_report_still_carries_the_victims_name_and_t
     assert not own["speaks_for_someone_else"] and own["other_person_name"] == ""
     assert fallback_message("duibar taka kata gese, ami kisu kori nai")["transfer_count"] == 2
     assert fallback_message("তিনবার টাকা কেটে নিয়েছে")["transfer_count"] == 3
+    from app.core.understand import _source
+    assert [_source(x) for x in ("eta amar tuition er beton, ami chatro porai", "gari bikrir taka", "basha bhara peyechi", "kisu bolbo na")] == [
+        "SALARY", "SALE_OF_GOODS", "RENT", "NOT_STATED"]                 # a claim only: the records still decide a release
 
 
 def test_a_scan_that_no_model_could_read_is_read_again_later_and_then_checked_against_the_records():

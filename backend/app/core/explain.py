@@ -54,6 +54,8 @@ OUTCOME_LINE = {
 
 OUTCOME_TEXT = {      # fixed texts for when no model is used (end of a run, provider down)
     "en": {**OUTCOME_LINE, "RECOVERED": OUTCOME_LINE["RECOVERED"] + " Please file a police report and keep the transfer id; the bank returns the money.",
+           "REJECTED": OUTCOME_LINE["REJECTED"] + " The bank's records do not show a theft; if you have new facts, please tell your bank.",
+           "RELEASE_REFUSED": OUTCOME_LINE["RELEASE_REFUSED"] + " If the records support your explanation, please apply to your bank again with your papers.",
            "PARTIAL": OUTCOME_LINE["PARTIAL"] + " Please file a police report and keep the transfer id.",
            "LOST": OUTCOME_LINE["LOST"] + " Please file a police report; your bank can advise you further."},
     "bn": {"RECOVERED": "আপনার অভিযোগের পুরো টাকা ফ্রিজ করা হয়েছে। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন; টাকা ফেরত দেবে ব্যাংক।",
