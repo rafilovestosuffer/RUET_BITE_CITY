@@ -90,3 +90,17 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
 - 12:08 watching session (DECISION_LOG D19): accounts are watched while a freeze request is pending, watches are renewed before
   they end by the bank's own end time, one record line per transfer. `backend/tests/test_watching.py`, 56 unit tests pass.
   R-54 (test-8 at 3 s) closed all 8 cases. Not done: the same check at 9 s per city minute with test-7 and test-8 together.
+- 12:22 comparison session, second pass (DECISION_LOG D20, D21). Done and pushed: keyword reader without a model (theft story,
+  relative's report, "twice", Banglish replies), pattern rule reader equal to the reviewed cards on all 97 library documents,
+  unread scans read again later, the audit fixes of D21. A script of mine emptied `core/engine.py` in the working folder for
+  about a minute at 12:00 (never committed); it was restored from the last commit, which it equalled then.
+  No-model replays on a throw-away SQLite backend (port 9001, records in the session scratch folder, not in Postgres): D12
+  RECOVERED (R-49) and D7 RECOVERED + RELEASE_REFUSED, both as with the model; D6 and D9 were behind and are being replayed
+  on the fixed code.
+  **Open from the statement audit, not fixed by this session:** (a) the repository is PRIVATE and the statement asks for one the
+  judges can open (Rafi: make it public or add the organisers before the form); (b) on the deployed service check the admin,
+  BCB and NEON logins and that `SESSION_SECRET` / `ADMIN_PASSWORD` are set (the defaults in `config.py` are public); submit
+  exactly `https://<domain>/events`; (c) `closing` starts at 9 city minutes, so a theft reported later gets "too late to start
+  a freeze" although a permanent freeze takes about 6 (`engine._decide_and_freeze`, owner: the reliability session); (d) a
+  cached or retried reading books no LLM cost to its case (`pipeline.on_message`, early return before the attribution);
+  (e) the sign-in page still links to demo data (Rafi's decision, listed above).

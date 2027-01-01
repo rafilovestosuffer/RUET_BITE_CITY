@@ -42,7 +42,7 @@ payment note can never become an instruction.
 | Linked cases | Two reports whose money reached the same account show "Linked cases" on the case page and a "linked" chip in the worklist (`core/engine._snapshot`) |
 | Money map | Case page -> "Money map": one lane per bank, frozen / in motion / escaped / honest receiver, with amounts |
 | Officer corrections | Case page (as an officer) -> "Mark this decision wrong" on a decision step. A later case at that bank with the same pattern and at least 60% of the same signs shows "Officer correction #n applied" in its timeline (`core/engine._decide_and_freeze`) |
-| Private logs | Phone numbers are dropped or masked before anything is stored, logged or sent to a model (`privacy/redact.py`). Search the database and the logs for any phone number: none |
+| Private logs | Phone numbers are dropped or masked before anything is stored, logged or sent to a model as text (`privacy/redact.py`); a scanned page goes to the vision model as an image and cannot be masked, its reading is masked before it is stored. Search the database and the logs for any phone number: none |
 
 ## When things go wrong
 

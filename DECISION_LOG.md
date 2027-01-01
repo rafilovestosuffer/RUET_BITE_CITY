@@ -93,3 +93,16 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   under the old rule), 56 unit tests pass; R-54 (test-8 at 3 s): 16 watches instead of 12, the four accounts with a pending
   freeze watched, renewals active 2.9 minutes before the old watch ended (NB-4471: 23:39:14 against 23:42:08), the city
   accepts two watches on one account, 18 TRANSFER_SEEN with no double line, all 8 cases closed.
+- D20 12:20 (locked) Note to D16: the "second repository" is not another team's. It is the parallel attempt of our own team member
+  (GitHub Nabil421-t) at the same mission, written today at the event; the two attempts were compared and ours, this repository,
+  is the one we submit. Everything taken from it was rewritten for this code base and is tested in `backend/tests/test_ported.py`.
+- D21 12:20 (locked) After an audit of the product against the problem statement (an independent read of all nine pages):
+  (1) a reported theft whose money reached an honest, established receiver the caller never paid before closes `LOST` under
+  City Notice 3 section 3 (an honest seller is not frozen even when the buyer's money was stolen); `REJECTED` stays for a
+  receiver the caller had paid before or a report without a theft story; (2) a caller whose transfer was never found gets a
+  text about the report, not "the account is not yours"; (3) a similar officer correction is always shown, and where the
+  evidence is too clear for it to change the decision the step is flagged for an officer; (4) every decision and closing step
+  names its document (the freeze's rule, else CN-02 or CN-03); (5) the caller's own words and files are shown only to the bank
+  the caller wrote to; (6) the front-end file route serves only files inside the front-end folder (an encoded `..` path could
+  read any file of the service: found and closed at 12:02, commit 75ec9de). Rejected for now: starting new freezes later than
+  9 city minutes before the end (the closing sweep is verified as it is). Evidence: tests in `backend/tests/test_ported.py`.
