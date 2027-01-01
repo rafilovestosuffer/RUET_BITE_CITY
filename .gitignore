@@ -9,3 +9,7 @@ frontend/dist/
 data/
 .pytest_cache/
 .hive/
+
+# session working notes: kept on the build machine, not part of the submission
+/HANDOFF.md
+/CLAUDE.md
