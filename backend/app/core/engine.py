@@ -61,12 +61,16 @@ async def issue(case: dict, kind: str, body: dict, key: str, purpose: str, banks
     try:
         started = await city.start_action(_run_id(run_key), case_id, full, idem)
     except CityError as exc:
-        final = exc.code not in ("BANK_UNAVAILABLE", "BANK_TIMEOUT", "NETWORK", "SLOW_DOWN", "CITY_ERROR")
+        # No answer, a busy signal or any failure on the server's side (a gateway's 502 included) is worth another attempt;
+        # only an answer that says the request itself is wrong is final.
+        final = not (exc.status in (0, 429) or exc.status >= 500)
+        first = not row or not row["tries"]
         db.run("UPDATE actions SET status=?, tries=tries+1, error=? WHERE idem=?", ("FAILED" if final else "RETRY", exc.code, idem))
-        failure(run_key, case_id, (banks or [None])[0], f"{kind} not started", f"{exc.code}: {exc.message}")
-        step(run_key, case_id, f"{kind} could not be started", exc.code,
-             reasons=[exc.message or exc.code, "The request is kept and retried with the same key, so the bank never gets it twice."
-                      if not final else "This error is final; the action is not retried."], banks=banks, detail={"body": full})
+        if first or final:      # one step and one failure row per action, not one per attempt
+            failure(run_key, case_id, (banks or [None])[0], f"{kind} not started", f"{exc.code}: {exc.message}")
+            step(run_key, case_id, f"{kind} could not be started", exc.code,
+                 reasons=[exc.message or exc.code, "The request is kept and sent again with the same key, so the bank never gets it twice."
+                          if not final else "This error is final; the action is not retried."], banks=banks, detail={"body": full})
         return False
     db.run("UPDATE actions SET status='SENT', action_id=?, ready_at=?, error=NULL WHERE idem=?",
            (started["action_id"], started.get("ready_at"), idem))
@@ -85,7 +89,7 @@ async def retry_unsent(run_key: str) -> int:
         try:
             started = await city.start_action(_run_id(run_key), row["case_id"], body, row["idem"])
         except CityError as exc:
-            final = exc.code not in ("BANK_UNAVAILABLE", "BANK_TIMEOUT", "NETWORK", "SLOW_DOWN", "CITY_ERROR")
+            final = not (exc.status in (0, 429) or exc.status >= 500)
             db.run("UPDATE actions SET status=?, tries=tries+1, error=? WHERE idem=?", ("FAILED" if final else "RETRY", exc.code, row["idem"]))
             if final:
                 failure(run_key, row["case_id"], None, f"{row['type']} given up", f"{exc.code}: {exc.message}")
