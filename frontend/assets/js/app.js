@@ -1,5 +1,5 @@
 // Golden Hour front end: the router. Plain ES modules, no build step; the backend serves these files as they are.
-import { h, session, isAdmin, Page } from "./core.js";
+import { h, api, session, isAdmin, Page, bestRun } from "./core.js";
 import { icon } from "./icons.js";
 import { shell } from "./shell.js";
 import { loginPage, registerPage, pendingPage } from "./auth.js";
@@ -12,7 +12,7 @@ const app = document.getElementById("app");
 const ADMIN = { "": admin.overview, banks: admin.banks, cases: casesPage, activity: admin.activity, cost: admin.cost, settings: admin.city, account: admin.account };
 const PORTAL = { "": portal.overview, cases: casesPage, freezes: portal.freezes, notices: portal.notices, documents: portal.documents, corrections: portal.corrections, settings: portal.settings };
 const states = {};   // filters and sorting per page, kept while the tab is open
-let page = null, last = "";
+let page = null, last = "", picking = null;   // picking: the first look at the runs after a sign-in, to open on the live or newest one
 
 async function startDemo(key) {
   const { demoUser } = await import("./demo.js");
@@ -34,6 +34,7 @@ function route() {
   if (!session.token || !session.user || area === "login") return loginPage(app, name, startDemo);
   const mine = isAdmin() ? "admin" : "portal";
   if (!isAdmin() && session.user.status !== "APPROVED") return pendingPage(app);
+  if (!session.runPicked) return void (picking ||= api("/runs").catch(() => []).then(list => { picking = null; session.setRun(bestRun(list)?.run_key || ""); route(); }));
   const home = "#/" + mine, pages = isAdmin() ? ADMIN : PORTAL, view = pages[name], wrong = area && area !== mine;
   page.root = shell(page, app, wrong || !view ? "" : home + (name ? "/" + name : ""), route, startDemo);
   if (last !== location.hash) scrollTo(0, 0);

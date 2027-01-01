@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import admin_only, check_password, current_user, hash_password, make_token, officer_only
-from ..city.client import CityError, city, city_settings, start_drill
+from ..city.client import CityError, city, city_settings, city_tag, start_drill
 from ..config import BANKS
 from ..core.engine import minutes_left
 from ..core.records import city_now, failure
@@ -68,8 +68,14 @@ def me(user: dict = Depends(current_user)) -> dict:
 def runs(user: dict = Depends(current_user)) -> list[dict]:
     if user["role"] != "admin":
         officer_only(user)      # a pending or suspended officer, or one of a suspended bank, learns nothing about runs
-    found = db.rows("SELECT run_key, run_id, status, starts_at, ends_at, spm, last_n, first_seen FROM runs ORDER BY first_seen DESC LIMIT 30")
+    found = db.rows("SELECT run_key, city, run_id, status, starts_at, ends_at, spm, last_n, first_seen FROM runs ORDER BY first_seen DESC LIMIT 30")
+    # the panels open on one run, so each run says how many cases the viewer may see in it and whether it came
+    # through the city connection that is set now (run ids such as R-1 repeat on another server)
+    bank, tag = user.get("bank_id") if user["role"] != "admin" else None, city_tag()
+    counts = {c["run_key"]: c["c"] for c in db.rows(
+        "SELECT run_key, COUNT(*) AS c FROM cases" + (" WHERE banks LIKE ?" if bank else "") + " GROUP BY run_key", (f'%"{bank}"%',) if bank else ())}
     for r in found:
+        r["cases"], r["current"] = counts.get(r["run_key"], 0), r.pop("city") == tag
         if r["status"] == "RUNNING":
             r["city_now"], r["minutes_left"] = city_now(r["run_key"]), round(minutes_left(r["run_key"]), 1)
     return found

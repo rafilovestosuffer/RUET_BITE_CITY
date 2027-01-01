@@ -31,6 +31,8 @@ export const session = {
   token: read("gh_token") || "",
   user: parse(read("gh_user")),
   run: read("gh_run") || "",
+  /** False until a run (or "All runs") was chosen in this tab: the panels then open on the live or the newest run. */
+  get runPicked() { return sessionStorage.getItem("gh_run") !== null; },
   demo: sessionStorage.getItem("gh_demo") === "1",
   set(token, user, { remember = false, demo = false } = {}) {
     this.clear();
@@ -89,6 +91,10 @@ export const plain = text => String(text ?? "").replace(/\b[A-Z]{2,}(?:_[A-Z]+)+
   .replace(/\b(RECOVERED|PARTIAL|LOST|REJECTED|DUPLICATE|RELEASED|THEFT|RELEASE|TEMPORARY|PERMANENT)\b/g, w => w.toLowerCase());
 export const sentence = text => { const t = plain(text); return t.charAt(0).toUpperCase() + t.slice(1); };
 export const runName = key => String(key || "").split(":")[1] || key || "library";
+/** The run a reviewer most likely wants: the live one, else the newest, and first those of the city connection set now. */
+export const bestRun = list => { const mine = list.filter(r => r.current !== false), of = l => l.find(r => r.status === "RUNNING"); return of(mine) || of(list) || mine[0] || list[0] || null; };
+/** When our service first heard of a run, in the viewer's own time: "11:02" today, "31 Dec, 23:10" before. */
+export const wallTime = ts => { if (!ts) return ""; const d = new Date(ts * 1000), t = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }); return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${t}`; };
 export const caseHref = c => `#/${isAdmin() ? "admin" : "portal"}/cases/${encodeURIComponent(c.run_key)}/${encodeURIComponent(c.case_id)}`;
 
 // ---- live data ----------------------------------------------------------------------------------------------
