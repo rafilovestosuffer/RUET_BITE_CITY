@@ -135,7 +135,7 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
     for ref in read.get("transfer_refs", []):
         if ref not in s.setdefault("claimed_refs", []):
             s["claimed_refs"].append(ref)
-    if read.get("amount") and not s.get("claimed_amount"):
+    if read.get("amount") and (not s.get("claimed_amount") or info == "AMOUNT_AND_TIME"):
         s["claimed_amount"] = read["amount"]
     if info == "ONE_TIME_CODE":
         s["code_given"] = read.get("code", "")
@@ -193,7 +193,10 @@ async def _find_seeds(case: dict) -> None:
                       "The sending account is not the caller's: a report from someone else is allowed (City Notice 2), "
                       "but they are told nothing about the account."],
              banks=[tx.get("from_bank"), tx.get("to_bank")])
-    if transfers or s.get("searched_own"):
+    if transfers:
+        await _find_sibling_transfers(case)
+        return
+    if s.get("searched_own"):
         return
     amount = s.get("claimed_amount") or 0
     if amount and s.get("caller_accounts"):
@@ -214,6 +217,60 @@ async def _find_seeds(case: dict) -> None:
             step(case["run_key"], case["case_id"], "Several transfers fit the caller's description", ", ".join(hits),
                  reasons=["We do not guess between them; the caller is asked for the transfer id."], unsure=["which transfer is meant"],
                  banks=case["banks"])
+
+
+async def _find_sibling_transfers(case: dict) -> None:
+    """A thief often empties an account in several transfers, and the caller names only one.
+
+    When the caller owns the account and says more was taken (a larger total, or "twice"), we look in their own
+    records for other transfers out, minutes apart, to receivers they had never paid, and add the ones that make
+    the caller's total or count come out exactly. Nothing is added on a guess: if it does not add up, we ask.
+    """
+    s, run_key, run_id = case["state"], case["run_key"], _run_id(case["run_key"])
+    transfers = s["transfers"]
+    owned = [t for t in transfers.values() if t["from_account"] in s.get("caller_accounts", [])]
+    if not owned or s.get("siblings") == "done":
+        return
+    named_total, claimed, count = sum(t["amount"] for t in transfers.values()), s.get("claimed_amount") or 0, s.get("claimed_count") or 0
+    candidates: list[dict] = []
+    for account in {t["from_account"] for t in owned}:
+        history = list(reversed(await city.account_transfers(run_id, account)))
+        anchor = min(datetime.fromisoformat(t["at"]) for t in owned if t["from_account"] == account)
+        known = {t.get("other") for t in history if datetime.fromisoformat(t["at"]) < anchor - timedelta(minutes=30)}
+        for t in history:
+            near = abs((datetime.fromisoformat(t["at"]) - anchor).total_seconds()) <= 30 * 60
+            if t["dir"] == "OUT" and near and t["ref"] not in transfers and t.get("other") not in known and t["amount"] >= 1000:
+                candidates.append(t)
+    chosen: list[dict] = []
+    if candidates and claimed > named_total:
+        gap, n = claimed - named_total, len(candidates)
+        for mask in range(1, 1 << min(n, 12)):      # the smallest set of nearby transfers that makes the caller's total exact
+            picked = [candidates[i] for i in range(min(n, 12)) if mask >> i & 1]
+            if sum(t["amount"] for t in picked) == gap and (not chosen or len(picked) < len(chosen)):
+                chosen = picked
+    elif candidates and count > len(transfers) and len(candidates) == count - len(transfers):
+        chosen = candidates
+    if chosen:
+        for t in chosen:
+            full = await city.transfer(run_id, t["ref"])
+            if full:
+                transfers[t["ref"]] = full
+        s["siblings"] = "done"
+        step(run_key, case["case_id"], "Found more transfers of the same theft in the caller's own records",
+             ", ".join(f"{t['ref']} ({t['amount']:,} Tk at {t['at'][11:16]})" for t in chosen),
+             reasons=[f"The caller says {claimed:,} Tk was taken." if claimed > named_total else f"The caller says money was taken {count} times.",
+                      "These transfers left the same account within minutes, to receivers the caller had never paid before, and make the caller's figure exact.",
+                      "The amount is taken from the bank records, not from the caller's words."],
+             evidence=[t["ref"] for t in chosen], banks=case["banks"])
+    elif candidates and (claimed > named_total or count > len(transfers) or not claimed) and s.get("siblings") != "asked":
+        s["siblings"] = "asked"
+        step(run_key, case["case_id"], "Other transfers out of the caller's account look like part of the same theft",
+             f"{len(candidates)} more within minutes, to receivers never paid before",
+             reasons=["We do not add them on a guess: the caller is asked for the amount and time, and only an exact match is added."],
+             unsure=["whether the theft was larger than the one transfer the caller named"], evidence=[t["ref"] for t in candidates], banks=case["banks"])
+        await ask(case, "AMOUNT_AND_TIME", "Other unusual transfers left the account within minutes of the reported one.")
+    elif not candidates or (s.get("siblings") == "asked" and s.get("asked", {}).get("AMOUNT_AND_TIME") not in (None, "PENDING")):
+        s["siblings"] = "done"
 
 
 def _covered(case: dict, account: str) -> int:

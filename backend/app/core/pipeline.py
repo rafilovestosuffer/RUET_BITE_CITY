@@ -214,7 +214,15 @@ async def on_message(run_key: str, m: dict) -> None:
          unsure=["read by keyword rules because no model answered"] if read.get("by") == "rules" else [], detail={"read": read})
 
     handled = "reply"
-    if intent == "THEFT_REPORT":
+    foreign = [a for a in read.get("accounts", []) if a not in customer.get("accounts", [])]
+    if intent == "THEFT_REPORT" and not refs and read.get("wants_details_of_an_account") and (foreign or read.get("speaks_for_someone_else")):
+        # someone asks what is happening on another person's account: nothing may be shared, and there is no transfer to act on
+        await city.reply(run_id, m["id"], PRIVATE_REPLY.get(lang, PRIVATE_REPLY["en"]))
+        step(run_key, None, "Replied without opening a case", "details of another person's account were asked for",
+             reasons=["The account is not the caller's, so nothing about it is shared (City Notice 2).",
+                      "A theft report from someone else is welcome, but it needs a transfer to act on; the caller is told what to send."],
+             evidence=["CN-02"], message_id=m["id"], banks=[m["bank"]])
+    elif intent == "THEFT_REPORT":
         handled = await theft_intake(run_key, m, read, refs)
     elif intent == "RELEASE_REQUEST":
         handled = await release_intake(run_key, m, read)
@@ -277,7 +285,7 @@ async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> st
     case_id = await city.open_case(run_id, [m["id"]])
     db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
     state = {"language": read.get("language", "en"), "story": read.get("story", "NOT_STATED"), "claimed_refs": refs,
-             "claimed_amount": read.get("amount") or 0, "caller_accounts": customer.get("accounts", []), "messages": [m["id"]],
+             "claimed_amount": read.get("amount") or 0, "claimed_count": read.get("transfer_count") or 0, "caller_accounts": customer.get("accounts", []), "messages": [m["id"]],
              "speaks_for_someone_else": read.get("speaks_for_someone_else", False), "stolen": 0,
              "caller_name": customer.get("name", ""), "named_victim": read.get("other_person_name", ""),
              "stories": [read["story"]] if read.get("story") not in (None, "NOT_STATED") else []}
