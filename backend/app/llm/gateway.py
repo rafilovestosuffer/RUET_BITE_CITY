@@ -18,7 +18,7 @@ from ..store import db
 
 log = logging.getLogger("llm")
 URL = "https://openrouter.ai/api/v1/chat/completions"
-_http = httpx.AsyncClient(timeout=httpx.Timeout(40.0, connect=8.0))
+_http = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0))   # 15 s is more than a city minute; a slower answer is not worth waiting for
 _cache: dict[str, Any] = {}
 
 

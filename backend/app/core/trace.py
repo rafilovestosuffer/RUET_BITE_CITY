@@ -144,8 +144,11 @@ def assess(h: Holding, usual: dict | None, city_now: str) -> dict:
 
     if h.received and h.moved >= 0.5 * h.received and h.first_out_minutes is not None and h.first_out_minutes <= 60:
         suspicious.append(f"most of the money left within {int(h.first_out_minutes)} minutes of arriving")
-    if h.received and h.moved and 0 < h.resting <= 0.12 * h.received:
-        suspicious.append(f"about {round(100 * h.resting / h.received)}% stayed behind, like a commission")
+    kind = (info.get("type") or "").upper()
+    is_agent = kind == "AGENT"        # a wallet agent takes in strangers' money and keeps a small commission: that is its job (DW-M02 s.3)
+    if suspicious and not is_agent and h.moved and 0 < h.resting <= 0.12 * h.received:
+        # the same event as the line above, so it is added to it and not counted as a second sign
+        suspicious[-1] += f", leaving about {round(100 * h.resting / h.received)}% behind like a commission"
 
     months = sorted(info.get("monthly", []), key=lambda m: m["month"])
     if months:
@@ -166,18 +169,21 @@ def assess(h: Holding, usual: dict | None, city_now: str) -> dict:
     known_before = {t.get("other") for t in before}
     strangers = {t.get("other") or t["ref"] for t in tonight_in
                  if (t.get("dealt_before") is False) or ("other" in t and t["other"] not in known_before and t["other"] != "CASH")}
-    if len(strangers) >= 3:
+    if len(strangers) >= 3 and not is_agent:
         suspicious.append(f"{len(strangers)} senders who had never paid it before sent money tonight")
 
     changed = info.get("sim_changed")
+    notes = []
     if changed and (now - _t(changed if "T" in changed else changed + "T00:00:00+06:00")).days <= 7:
-        suspicious.append("the SIM on the account was changed in the last week")
+        # City Notice 2: a recent SIM change alone is not a sign of fraud. It is recorded, and counts only beside two real signs.
+        notes.append("the SIM on the account was changed in the last week")
     opened = info.get("opened")
     age_days = (now.date() - datetime.fromisoformat(opened).date()).days if opened else None
     if age_days is not None and age_days <= 90:
         suspicious.append(f"the account is only {age_days} days old")
 
-    kind = (info.get("type") or "").upper()
+    if len(suspicious) >= 2:
+        suspicious += notes
     if kind in ("BUSINESS", "MERCHANT", "SHOP", "AGENT") and age_days and age_days > 365 and not any("this month it received" in s for s in suspicious):
         honest.append(f"a {kind.lower()} account {age_days // 365} years old with a steady history")
     if h.received and h.moved == 0 and (now - arrival).total_seconds() >= 20 * 60:
@@ -190,5 +196,5 @@ def assess(h: Holding, usual: dict | None, city_now: str) -> dict:
         verdict = "SUSPECT"
     else:
         verdict = "UNCLEAR"
-    return {"verdict": verdict, "suspicious": suspicious, "honest": honest, "age_days": age_days, "type": kind,
+    return {"verdict": verdict, "suspicious": suspicious, "honest": honest, "notes": [] if len(suspicious) >= 2 else notes, "age_days": age_days, "type": kind,
             "view": h.view, "assumed_empty_before": h.assumed_empty_before}

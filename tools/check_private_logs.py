@@ -24,13 +24,13 @@ def main() -> int:
                     cells += 1
                     for found in PHONE.findall(value):
                         hits += 1
-                        print(f"PHONE in {table}.{column}: {found}")
+                        print(f"PHONE in {table}.{column} (value not shown)")
     for path in sys.argv[1:]:
         text = Path(path).read_text(encoding="utf-8", errors="replace")
         cells += 1
         for found in PHONE.findall(text):
             hits += 1
-            print(f"PHONE in {path}: {found}")
+            print(f"PHONE in {path} (value not shown)")
     print(f"searched {cells} text values in {len(TABLES)} tables and {len(sys.argv) - 1} log file(s): {hits} phone numbers found")
     return 1 if hits else 0
 

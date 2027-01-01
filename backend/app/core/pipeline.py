@@ -273,8 +273,8 @@ async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> st
             s = case["state"]
             s.setdefault("messages", []).append(m["id"])
             s["caller_accounts"] = sorted(set(s.get("caller_accounts", [])) | set(customer.get("accounts", [])))
-            if any(t["from_account"] in customer.get("accounts", []) for t in s.get("transfers", {}).values()):
-                s["caller_owns"] = True
+            second_owns = any(t["from_account"] in customer.get("accounts", []) for t in s.get("transfers", {}).values())
+            s["all_callers_own"] = bool(s.get("caller_owns")) and second_owns   # each caller keeps their own rights; texts use the least
             if read.get("story") not in (None, "NOT_STATED") and s.get("story", "NOT_STATED") == "NOT_STATED":
                 s["story"] = read["story"]
             for ref in refs:
@@ -418,6 +418,8 @@ async def housekeeping() -> None:
         try:
             for run in db.rows("SELECT * FROM runs WHERE status='RUNNING'"):
                 run_key, left = run["run_key"], engine.minutes_left(run["run_key"])
+                await engine.retry_unsent(run_key)
+                _retry_failed_events(run_key)
                 open_cases = [c["case_id"] for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,))]
                 if left <= 1.5 and run["swept"] < 4:      # last call: close whatever is still open
                     db.run("UPDATE runs SET swept=4 WHERE run_key=?", (run_key,))
@@ -441,6 +443,19 @@ async def housekeeping() -> None:
                             spawn(advance(run_key, c["case_id"]))
         except Exception:  # noqa: BLE001
             log.exception("housekeeping")
+
+
+_event_retries: dict[tuple[str, int], int] = {}
+
+
+def _retry_failed_events(run_key: str) -> None:
+    """An event whose handling failed (for example a result that overtook its action) is tried again, a few times."""
+    for e in db.rows("SELECT n, kind FROM events WHERE run_key=? AND status='error' AND kind IN ('ACTION_RESULT','CALLER_UPDATE','TRANSFER_SEEN','FREEZE_LAPSED')", (run_key,)):
+        key = (run_key, e["n"])
+        if _event_retries.get(key, 0) < 5:
+            _event_retries[key] = _event_retries.get(key, 0) + 1
+            db.run("UPDATE events SET status='new' WHERE run_key=? AND n=? AND status='error'", (run_key, e["n"]))
+            spawn(handle(run_key, e["n"]))
 
 
 async def recover() -> None:

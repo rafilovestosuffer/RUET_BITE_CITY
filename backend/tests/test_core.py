@@ -24,7 +24,13 @@ def test_phone_numbers_are_removed_but_ids_and_amounts_stay():
     masked = mask_text(text)
     assert "01712345678" not in masked and "345678" not in masked
     assert "TX-7043816" in masked and "85000" in masked and "BC-1029" in masked
-    assert scrub({"phone": "01XXX-220871", "owner": "Sumon", "code": "569847"}) == {"phone": MASK, "owner": "Sumon", "code": "569847"}
+    cleaned = scrub({"phone": "01XXX-220871", "owner": "Sumon", "code": "569847"})
+    assert cleaned["phone"] == MASK and cleaned["owner"] == "Sumon"
+    assert cleaned["code"].startswith("otp:") and "569847" not in cleaned["code"]        # a one-time code is stored only as a one-way token
+    for number in ("+880 1712-345678", "+88 017 1234 5678", "017-1234-5678", "8801712345678", "০১৭১২৩৪৫৬৭৮", "+880 (17) 1234 5678"):
+        assert MASK in mask_text(f"call me on {number} please"), number
+    for safe in ("TX-7043816", "BC-1029", "85000 Tk", "1,30,000", "2027-01-01T23:10:00+06:00", "FZ-7434"):
+        assert mask_text(safe) == safe, safe
 
 
 def test_replaced_and_foreign_documents_have_no_force():
@@ -164,3 +170,122 @@ def test_a_bank_that_is_down_gets_the_same_request_again_never_a_second_one():
     row = db.row("SELECT status, action_id, tries FROM actions WHERE run_key='t:R-2:1'")
     assert (row["status"], row["action_id"], row["tries"]) == ("SENT", "A-1", 2)
     assert db.row("SELECT COUNT(*) AS c FROM failures WHERE run_key='t:R-2:1'")["c"] == 2   # both failures are on record
+
+
+# ---- regressions for the independent review of 10:40 -------------------------------------------------
+
+def test_a_police_report_must_match_both_the_transfer_and_its_amount():
+    from app.core.engine import judge_file
+    state = {"transfers": {"TX-1": {"amount": 5000}, "TX-2": {"amount": 3000}}}
+    assert judge_file({"transfer_refs": ["TX-1"], "amount": 5000}, state)[0] == "VERIFIED"
+    assert judge_file({"transfer_refs": ["TX-1"], "amount": 8000}, state)[0] == "VERIFIED"        # the whole reported theft
+    assert judge_file({"transfer_refs": ["TX-1"], "amount": 99999}, state)[0] == "CONTRADICTORY"  # right id, wrong amount
+    assert judge_file({"transfer_refs": ["TX-9"], "amount": 5000}, state)[0] == "UNRELATED"       # right amount, unrelated id
+    assert judge_file({"transfer_refs": [], "amount": 5000}, state)[0] == "PARTIAL"               # an amount alone identifies nothing
+    assert judge_file({"transfer_refs": ["TX-1"], "unread": True}, state)[0] == "UNREADABLE"
+    assert judge_file({"transfer_refs": ["TX-1"], "amount": 5000}, {})[0] == "PENDING_LEDGER_MATCH"
+
+
+def test_a_timed_out_request_is_really_sent_again_by_the_housekeeper():
+    """The review's finding: after a timeout the action sat in RETRY because nothing sent it again."""
+    from app.city.client import CityError
+    from app.core import engine
+    from app.core.records import new_case
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-3:1', 't', 'R-3', 1, 0) ON CONFLICT DO NOTHING")
+    case = new_case("t:R-3:1", "K-1", "THEFT", "OHB", "C-1", {}, "")
+    keys: list[str] = []
+
+    class TimesOutOnce:
+        async def start_action(self, run_id, case_id, body, idem):
+            keys.append(idem)
+            assert "_key" not in body
+            if len(keys) == 1:
+                raise CityError(504, "BANK_TIMEOUT", "no answer")
+            return {"action_id": "A-7", "ready_at": "2027-01-01T23:20:00+06:00"}
+
+    real, engine.city = engine.city, TimesOutOnce()
+    try:
+        body = {"account_id": "OH-1", "amount": 5000, "basis": "OH-M05", "evidence": ["TX-1", "OH-1"]}
+        assert asyncio.run(engine.issue(case, "REQUEST_FREEZE", body, "freeze:OH-1:0", "test", ["OHB"])) is False
+        db.run("UPDATE actions SET created=created-10 WHERE run_key='t:R-3:1'")
+        assert engine._covered(case, "OH-1") == 5000                      # still counted, so advance() sends no second request
+        assert asyncio.run(engine.retry_unsent("t:R-3:1")) == 1            # the housekeeper sends the stored one again
+    finally:
+        engine.city = real
+    row = db.row("SELECT status, action_id FROM actions WHERE run_key='t:R-3:1'")
+    assert (row["status"], row["action_id"]) == ("SENT", "A-7") and len(set(keys)) == 1
+
+
+def test_a_result_applied_twice_changes_nothing_the_second_time():
+    """A crash between storing a result and finishing it replays the event: the effects must not double."""
+    from app.core import engine
+    from app.core.records import load_case, new_case
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-4:1', 't', 'R-4', 1, 0) ON CONFLICT DO NOTHING")
+    new_case("t:R-4:1", "K-1", "THEFT", "NEON", "C-1", {"accounts": {"NB-1": {"bank": "NEON", "lessons": [], "barred": [], "said": ""}}}, "")
+    body = {"type": "REQUEST_FREEZE", "account_id": "NB-1", "amount": 7000, "basis": "NB-M03", "evidence": ["TX-1"]}
+    db.run("INSERT INTO actions (idem, run_key, case_id, type, body, status, action_id, created) VALUES ('i1','t:R-4:1','K-1','REQUEST_FREEZE',?, 'SENT','A-1',0)", (db.dumps(body),))
+    result = {"status": "ACCEPTED", "freeze_id": "FZ-1", "kind": "PERMANENT"}
+    asyncio.run(engine.apply_result("t:R-4:1", "A-1", result))
+    db.run("UPDATE actions SET status='SENT' WHERE idem='i1'")          # as if the process died before the last line
+    asyncio.run(engine.apply_result("t:R-4:1", "A-1", result))
+    assert db.row("SELECT COUNT(*) AS c, SUM(amount) AS total FROM freezes WHERE run_key='t:R-4:1'") == {"c": 1, "total": 7000}
+    assert db.row("SELECT status FROM actions WHERE idem='i1'")["status"] == "DONE"
+    assert load_case("t:R-4:1", "K-1")["status"] == "OPEN"
+
+
+def test_a_caller_who_failed_the_identity_check_is_told_nothing():
+    from app.core import explain
+    from app.core.records import new_case
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-5:1', 't', 'R-5', 1, 0) ON CONFLICT DO NOTHING")
+    case = new_case("t:R-5:1", "K-1", "RELEASE", "BCB", "C-9", {"language": "en", "caller_owns": False,
+                    "freeze": {"freeze_id": "FZ-7", "account_id": "BC-5555", "amount": 42000, "bank": "BCB"}}, "")
+    to_caller, _ = asyncio.run(explain.closing_texts(case, "RELEASE_REFUSED", ["this sender never paid the account before"], [], use_model=False))
+    for secret in ("BC-5555", "42000", "42,000", "FZ-7", "never paid", "freeze stays"):
+        assert secret not in to_caller, secret
+    assert to_caller == explain.NOT_OWNER["en"]
+
+
+def test_a_bank_sees_other_banks_accounts_only_masked_and_as_separate_nodes():
+    from app.api.views import case_detail
+    from app.core.records import new_case, save_case, step
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-6:1', 't', 'R-6', 1, 0) ON CONFLICT DO NOTHING")
+    seed = {"ref": "TX-1", "at": "2027-01-01T23:00:00+06:00", "amount": 9000, "from_account": "BC-1000", "from_bank": "BCB", "to_account": "NB-2000", "to_bank": "NEON"}
+    graph = {"nodes": [{"account": "NB-2000", "bank": "NEON", "hop": 1, "received": 9000, "resting": 0, "moved": 9000, "frozen": 0, "via": ["TX-1"]},
+                       {"account": "DW-3001", "bank": "DOEL", "hop": 2, "received": 4000, "resting": 4000, "moved": 0, "frozen": 4000, "via": ["TX-2"]},
+                       {"account": "DW-3002", "bank": "DOEL", "hop": 2, "received": 5000, "resting": 5000, "moved": 0, "frozen": 0, "via": ["TX-3"]}],
+             "edges": [{"ref": "TX-1", "from": "BC-1000", "from_bank": "BCB", "to": "NB-2000", "to_bank": "NEON", "amount": 9000, "at": ""},
+                       {"ref": "TX-2", "from": "NB-2000", "from_bank": "NEON", "to": "DW-3001", "to_bank": "DOEL", "amount": 4000, "at": ""},
+                       {"ref": "TX-3", "from": "NB-2000", "from_bank": "NEON", "to": "DW-3002", "to_bank": "DOEL", "amount": 5000, "at": ""}]}
+    case = new_case("t:R-6:1", "K-1", "THEFT", "BCB", "C-1", {"transfers": {"TX-1": seed}, "map": graph}, "theft from BC-1000")
+    case["banks"] = ["BCB", "DOEL", "NEON"]
+    save_case(case)
+    step("t:R-6:1", "K-1", "Asked DOEL to freeze 4,000 Tk on DW-3001", "request sent under DW-C11", evidence=["TX-2", "DW-3001"], banks=["DOEL"])
+    step("t:R-6:1", "K-1", "Traced the money", "NB-2000 (NEON) got 9,000; DW-3001 (DOEL) got 4,000", evidence=["TX-1", "NB-2000", "DW-3001"], banks=["BCB", "DOEL", "NEON"])
+
+    seen = db.dumps(case_detail("t:R-6:1", "K-1", bank="NEON"))
+    for foreign in ("DW-3001", "DW-3002", "BC-1000", "request sent under"):
+        assert foreign not in seen, foreign
+    assert "NB-2000" in seen
+    nodes = case_detail("t:R-6:1", "K-1", bank="NEON")["map"]["nodes"]
+    assert len({n["id"] for n in nodes}) == 3 and len({n["account"] for n in nodes}) == 2     # two masked accounts, still two nodes
+    assert case_detail("t:R-6:1", "K-1", bank="OHB") is None                                  # a bank that is not in the case gets nothing
+
+
+def test_signs_that_are_the_same_event_or_normal_for_an_agent_do_not_count_twice():
+    from app.core.trace import Holding
+    now = "2027-01-01T23:30:00+06:00"
+    passing = Holding(account_id="X", bank="BCB", hop=1, info={"type": "PERSONAL", "opened": "2020-01-01", "monthly": []},
+                      inflows={"TX-1": 10000}, received=10000, moved=9400, resting=600, first_out_minutes=3, arrival="2027-01-01T23:00:00+06:00")
+    judged = assess(passing, None, now)
+    assert len(judged["suspicious"]) == 1 and judged["verdict"] == "UNCLEAR"      # fast pass-through and its small remainder are one sign
+    sim_only = Holding(account_id="Y", bank="BCB", hop=1, info={"type": "PERSONAL", "opened": "2020-01-01", "monthly": [], "sim_changed": "2026-12-30"},
+                       inflows={"TX-1": 10000}, received=10000, resting=10000, arrival="2027-01-01T23:25:00+06:00")
+    assert assess(sim_only, None, now)["suspicious"] == []                         # a recent SIM change alone is not a sign (City Notice 2)

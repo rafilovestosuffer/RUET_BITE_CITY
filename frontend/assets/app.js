@@ -6,6 +6,7 @@ const app = document.getElementById("app");
 const BANKS = { BCB: "Byte City Bank", DOEL: "Doel Wallet", NEON: "Neon Bank", OHB: "Old Harbour Bank", SKY: "Skyline Bank" };
 let stopView = null;
 let poll = null;
+let liveTimer = null;
 
 function every(ms, fn) { clearInterval(poll); poll = setInterval(() => { if (!document.querySelector("dialog[open]")) fn(); }, ms); }
 
@@ -50,14 +51,22 @@ async function shell(links, active, title, subtitle) {
     h("option", { value: "" }, "All runs"), runs.map(r => h("option", { value: r.run_key, selected: r.run_key === session.run },
       `${r.run_id} \u00b7 ${r.status.toLowerCase()} \u00b7 ${r.starts_at ? clock(r.starts_at) : "connecting"} \u00b7 first seen ${ago(r.first_seen)}`)));
   const content = h("div", {});
-  const live = runs.filter(r => r.status === "RUNNING").map(r => chip(`${r.run_id} live \u00b7 city time ${clock(r.city_now)} \u00b7 ${Math.max(0, Math.round(r.minutes_left))} city min left`, "good"));
+  const liveBox = h("span", { class: "row" });
+  const drawLive = list => liveBox.replaceChildren(...list.filter(r => r.status === "RUNNING" || r.status === "JOINING").map(r => {
+    if (r.status === "JOINING") return chip(`${r.run_id} connecting banks`, "warn");
+    const left = Number(r.minutes_left);
+    return chip(`${r.run_id} live \u00b7 city time ${r.city_now ? clock(r.city_now) : "\u2026"} \u00b7 ${Number.isFinite(left) ? Math.max(0, Math.round(left)) + " city min left" : "time left unknown"}`, "good");
+  }));
+  drawLive(runs);
+  clearInterval(liveTimer);
+  liveTimer = setInterval(async () => { if (!document.body.contains(liveBox)) return clearInterval(liveTimer); drawLive(await api("/runs").catch(() => [])); }, 5000);
   app.replaceChildren(h("div", { class: "shell" },
     h("div", { class: "side" }, h("div", { class: "logo" }, "Golden Hour"),
       h("div", { class: "sub" }, session.user.role === "admin" ? "Admin panel" : (BANKS[session.user.bank_id] || "") + " portal"),
       links.map(([href, text]) => h("a", { href, class: href === active ? "on" : "" }, text)),
       h("div", { class: "who" }, session.user.email, h("br"), h("a", { style: "padding:0;color:#fff", onclick: () => { session.clear(); location.hash = "#/login"; route(); } }, "Sign out"))),
     h("div", { class: "main" }, h("div", { class: "top" }, h("div", {}, h("h1", {}, title), h("div", { class: "soft" }, subtitle || "")),
-      h("div", { class: "runpick" }, live, "Run", pick)), content)));
+      h("div", { class: "runpick" }, liveBox, "Run", pick)), content)));
   return content;
 }
 

@@ -42,6 +42,27 @@ OUTCOME_LINE = {
 }
 
 
+OUTCOME_TEXT = {      # fixed texts for when no model is used (end of a run, provider down)
+    "en": {**OUTCOME_LINE, "RECOVERED": OUTCOME_LINE["RECOVERED"] + " Please file a police report and keep the transfer id; the bank returns the money.",
+           "PARTIAL": OUTCOME_LINE["PARTIAL"] + " Please file a police report and keep the transfer id.",
+           "LOST": OUTCOME_LINE["LOST"] + " Please file a police report; your bank can advise you further."},
+    "bn": {"RECOVERED": "আপনার অভিযোগের পুরো টাকা ফ্রিজ করা হয়েছে। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন; টাকা ফেরত দেবে ব্যাংক।",
+           "PARTIAL": "আপনার অভিযোগের টাকার একটি অংশ ফ্রিজ করা গেছে; বাকিটা আগেই সরে গেছে বা তুলে নেওয়া হয়েছে। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন।",
+           "LOST": "দুঃখিত, টাকা ফ্রিজ করা যায়নি: আমরা ব্যবস্থা নেওয়ার আগেই তা সরে গেছে বা তুলে নেওয়া হয়েছে। থানায় জিডি করুন।",
+           "REJECTED": "এই অনুরোধে আমরা ব্যবস্থা নিতে পারিনি। ব্যাংকের রেকর্ডে চুরির প্রমাণ মেলেনি; নতুন তথ্য থাকলে ব্যাংকে জানান।",
+           "DUPLICATE": "এই বিষয়টি আগের একটি অভিযোগেই দেখা হচ্ছে।",
+           "RELEASED": "আপনার অ্যাকাউন্টের ফ্রিজ তুলে নেওয়া হয়েছে।",
+           "RELEASE_REFUSED": "আপাতত ফ্রিজ বহাল থাকছে। রেকর্ড আপনার ব্যাখ্যাকে সমর্থন করলে ব্যাংকে কাগজপত্রসহ আবার আবেদন করুন।"},
+    "banglish": {"RECOVERED": "Apnar report kora puro taka freeze kora hoyeche. Thanay GD korun ebong transfer id rekhe din; taka ferot debe bank.",
+                 "PARTIAL": "Apnar report kora takar ekta ongsho freeze kora geche; bakita agei shore geche ba tule neya hoyeche. Thanay GD korun ebong transfer id rekhe din.",
+                 "LOST": "Dukkhito, taka freeze kora jayni: amra bebostha neyar agei ta shore geche ba tule neya hoyeche. Thanay GD korun.",
+                 "REJECTED": "Ei onurodhe amra bebostha nite parini. Bank er record e churir proman meleni; notun tothyo thakle bank e janan.",
+                 "DUPLICATE": "Ei bishoyti ager ekta report ei dekha hocche.",
+                 "RELEASED": "Apnar account er freeze tule neya hoyeche.",
+                 "RELEASE_REFUSED": "Apatoto freeze bohal thakche. Record apnar bekkha somorthon korle kagojpotro soho bank e abar abedon korun."},
+}
+
+
 def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> str:
     s = case["state"]
     lines = [f"Outcome: {outcome}. {OUTCOME_LINE[outcome]}"] + [f"Reason: {r}" for r in reasons[:5]]
@@ -63,12 +84,14 @@ def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> s
     return "\n".join(lines)
 
 
-async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> tuple[str, str]:
+async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: list[str], use_model: bool = True) -> tuple[str, str]:
     s = case["state"]
     lang = s.get("language", "en")
-    owner = s.get("caller_owns", case["kind"] == "RELEASE") or case["kind"] == "RELEASE"
+    owner = bool(s.get("caller_owns"))      # decided by code from the login or a passed identity check, never by the case type
+    if len(s.get("messages", [])) > 1 and not s.get("all_callers_own"):
+        owner = False                        # one closing text may reach several callers: use the least privileged one
     facts = _facts(case, outcome, reasons, unsure)
-    if not owner and outcome not in ("DUPLICATE",):
+    if not owner:
         to_caller = NOT_OWNER.get(lang, NOT_OWNER["en"])
     else:
         system = (f"Write the closing message to a bank customer. LANGUAGE RULE, the most important one: write it in "
@@ -77,8 +100,8 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
                   "Say what was decided, why in one sentence, and what the customer should do next (for a theft: file a police report and keep the "
                   "transfer id; for a refusal: what would change the decision).")
         made = await ask_json("closing_message", system, facts, _TEXT_SCHEMA, max_tokens=350,
-                              ctx={"run_key": case["run_key"], "case_id": case["case_id"]})
-        to_caller = (made or {}).get("message") or (OUTCOME_LINE[outcome] + " " + " ".join(reasons[:2]))
+                              ctx={"run_key": case["run_key"], "case_id": case["case_id"]}) if use_model else None
+        to_caller = (made or {}).get("message") or OUTCOME_TEXT.get(lang, OUTCOME_TEXT["en"])[outcome]
     to_caller = _hide_other_accounts(to_caller, s.get("caller_accounts", []))
 
     banks = ", ".join(case["banks"])

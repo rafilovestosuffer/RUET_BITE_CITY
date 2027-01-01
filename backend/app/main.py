@@ -56,9 +56,10 @@ except ImportError:
 
 @app.get("/health")
 async def health() -> dict:
-    runs = db.rows("SELECT run_key, status, last_n FROM runs ORDER BY first_seen DESC LIMIT 3")
+    """Public and minimal: the database answers, and how much work is waiting. No run or case details."""
     waiting = db.row("SELECT COUNT(*) AS c FROM events WHERE status IN ('new','working')")["c"]
-    return {"ok": True, "runs": runs, "events_waiting": waiting}
+    active = db.row("SELECT COUNT(*) AS c FROM runs WHERE status='RUNNING'")["c"]
+    return {"ok": True, "database": "postgresql" if db.IS_POSTGRES else "sqlite", "active_runs": active, "events_waiting": waiting}
 
 
 _static = Path(__file__).resolve().parents[2] / "frontend"

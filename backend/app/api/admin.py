@@ -6,7 +6,7 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from ..auth import admin_only, check_password, current_user, hash_password, make_token
+from ..auth import admin_only, check_password, current_user, hash_password, make_token, officer_only
 from ..city.client import CityError, city, city_settings
 from ..config import BANKS
 from ..core.engine import minutes_left
@@ -64,6 +64,8 @@ def me(user: dict = Depends(current_user)) -> dict:
 
 @router.get("/runs")
 def runs(user: dict = Depends(current_user)) -> list[dict]:
+    if user["role"] != "admin":
+        officer_only(user)      # a pending or suspended officer, or one of a suspended bank, learns nothing about runs
     found = db.rows("SELECT run_key, run_id, status, starts_at, ends_at, spm, last_n, first_seen FROM runs ORDER BY first_seen DESC LIMIT 30")
     for r in found:
         if r["status"] == "RUNNING":
@@ -155,7 +157,7 @@ def costs(run: str | None = None, _: dict = Depends(admin_only)) -> dict:
 @router.get("/admin/city")
 def get_city(_: dict = Depends(admin_only)) -> dict:
     url, key = city_settings()
-    return {"url": url, "key_set": bool(key), "key_hint": (key[:3] + "..." + key[-2:]) if len(key) > 8 else ""}
+    return {"url": url, "key_set": bool(key), "key_hint": ""}
 
 
 @router.post("/admin/city")

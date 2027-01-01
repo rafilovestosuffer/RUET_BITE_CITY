@@ -20,6 +20,23 @@ def _mask_foreign(text: str | None, bank: str | None) -> str | None:
     return _ACCOUNT.sub(lambda m: m.group(0) if PREFIX_BANK[m.group(1)] == bank else f"{m.group(1)}-····", text)
 
 
+def _status_word(step: str | None, result: str | None) -> str:
+    """A controlled status for a step that belongs to another bank: never a piece of its raw text."""
+    text = f"{step or ''} {result or ''}".lower()
+    for word, status in (("rejected", "rejected"), ("accepted", "accepted"), ("permanent", "confirmed"), ("lifted", "released"),
+                         ("request sent", "requested"), ("waiting", "waiting"), ("not frozen", "not frozen"), ("watched", "watched")):
+        if word in text:
+            return status
+    return "recorded"
+
+
+def _visible_links(run_key: str, linked: list[str], bank: str | None) -> list[str]:
+    """Linked cases a bank may see: only those that involve the bank itself."""
+    if bank is None:
+        return linked
+    return [cid for cid in linked if bank in db.loads((db.row("SELECT banks FROM cases WHERE run_key=? AND case_id=?", (run_key, cid)) or {}).get("banks"), [])]
+
+
 def case_rows(run: str | None, bank: str | None) -> list[dict]:
     sql, args = "SELECT * FROM cases WHERE 1=1", []
     if run:
@@ -39,10 +56,11 @@ def case_rows(run: str | None, bank: str | None) -> list[dict]:
         at_risk = sum(max(n["resting"] - n["frozen"], 0) for n in nodes if n.get("decision") in ("FREEZE", "WATCH") and (bank is None or n["bank"] == bank))
         out.append({"run_key": c["run_key"], "case_id": c["case_id"], "kind": c["kind"], "status": c["status"], "outcome": c["outcome"],
                     "bank": c["bank"], "banks": db.loads(c["banks"], []), "stolen": c["stolen"], "frozen": c["frozen"], "escaped": c["escaped"],
-                    "urgent": bool(c["urgent"]), "unsure": bool(c["unsure"]), "headline": c["headline"], "opened_at": c["opened_at"],
+                    "urgent": bool(c["urgent"]), "unsure": bool(c["unsure"]),
+                    "headline": c["headline"] if bank is None or c["bank"] == bank else "A case opened through another bank.", "opened_at": c["opened_at"],
                     "closed_at": c["closed_at"], "at_risk": at_risk, "temporary": temp["amount"] or 0, "temporary_since": temp["since"],
                     "last_step": _mask_foreign(last.get("step"), bank), "top_reason": _mask_foreign((db.loads(last.get("reasons"), []) or [""])[0], bank),
-                    "linked": db.loads(c["linked"], []), "cost": case_cost(c["run_key"], c["case_id"])})
+                    "linked": _visible_links(c["run_key"], db.loads(c["linked"], []), bank), "cost": case_cost(c["run_key"], c["case_id"])})
     return out
 
 
@@ -57,15 +75,19 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
         banks = db.loads(s["banks"], [])
         mine = bank is None or not banks or bank in banks
         item = {"id": s["id"], "at": s["at_city"], "actor": s["actor"], "banks": banks, "reduced": not mine}
-        if mine:
+        if mine and bank and (s["step"] or "").startswith("Closed the case") and c["bank"] != bank:
+            item.update(step=s["step"], result="The caller was told the outcome through their own bank.", reasons=[_mask_foreign(r, bank) for r in db.loads(s["reasons"], [])],
+                        evidence=[], basis=None, unsure=[], detail={})
+        elif mine:
             item.update(step=_mask_foreign(s["step"], bank), result=_mask_foreign(s["result"], bank),
-                        reasons=[_mask_foreign(r, bank) for r in db.loads(s["reasons"], [])], evidence=db.loads(s["evidence"], []),
-                        basis=s["basis"], unsure=db.loads(s["unsure"], []), detail=db.loads(s["detail"], {}) if bank is None else
+                        reasons=[_mask_foreign(r, bank) for r in db.loads(s["reasons"], [])],
+                        evidence=[_mask_foreign(e, bank) for e in db.loads(s["evidence"], []) if e],
+                        basis=s["basis"], unsure=[_mask_foreign(u, bank) for u in db.loads(s["unsure"], [])], detail=db.loads(s["detail"], {}) if bank is None else
                         {k: v for k, v in db.loads(s["detail"], {}).items() if k in ("received", "resting", "moved", "cash_out", "plan", "pattern")})
         else:
             amount = re.search(r"[\d,]{4,} Tk", s["step"] or "")
             item.update(step=f"A step at {', '.join(banks)}" + (f" ({amount.group(0)})" if amount else ""),
-                        result=(s["result"] or "").split(":")[0][:40], reasons=[WHY_REDUCED], evidence=[], basis=None, unsure=[], detail={})
+                        result=_status_word(s["step"], s["result"]), reasons=[WHY_REDUCED], evidence=[], basis=None, unsure=[], detail={})
         steps.append(item)
     messages = []
     for m in db.rows("SELECT * FROM messages WHERE run_key=? AND case_id=? ORDER BY at", (run_key, case_id)):
@@ -78,21 +100,30 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
         if bank and f["bank"] != bank:
             f["account_id"] = f["account_id"][:3] + "····"
     graph = state.get("map", {"nodes": [], "edges": []})
+    # every account gets an opaque id, so two masked accounts of another bank stay two different nodes on the map
+    ids = {}
+    for account in [tx["from_account"] for tx in state.get("transfers", {}).values()] + [n["account"] for n in graph["nodes"]] + ["CASH"]:
+        ids.setdefault(account, f"n{len(ids)}")
+    if bank is None:
+        graph = {"nodes": [{**n, "id": ids[n["account"]]} for n in graph["nodes"]],
+                 "edges": [{**e, "from_id": ids.get(e["from"]), "to_id": ids.get(e["to"])} for e in graph["edges"]]}
     if bank:
         hide = {n["account"]: n["account"][:3] + "····" for n in graph["nodes"] if n["bank"] != bank}
         for tx in state.get("transfers", {}).values():
             if tx["from_bank"] != bank:
                 hide[tx["from_account"]] = tx["from_account"][:3] + "····"
-        graph = {"nodes": [{**n, "account": hide.get(n["account"], n["account"]), "via": [] if n["bank"] != bank else n.get("via", []),
+        graph = {"nodes": [{**n, "id": ids[n["account"]], "account": hide.get(n["account"], n["account"]), "via": [] if n["bank"] != bank else n.get("via", []),
+                            "signs": [] if n["bank"] != bank else n.get("signs", []), "honest": [] if n["bank"] != bank else n.get("honest", []),
+                            "unsure": [] if n["bank"] != bank else n.get("unsure", []),
                             "reduced": n["bank"] != bank} for n in graph["nodes"]],
-                 "edges": [{**e, "from": hide.get(e["from"], e["from"]), "to": hide.get(e["to"], e["to"]),
+                 "edges": [{**e, "from_id": ids.get(e["from"]), "to_id": ids.get(e["to"]), "from": hide.get(e["from"], e["from"]), "to": hide.get(e["to"], e["to"]),
                             "ref": e["ref"] if bank in (e["from_bank"], e["to_bank"]) else ""} for e in graph["edges"]]}
     corrections = db.rows("SELECT * FROM corrections WHERE run_key=? AND case_id=?" + (" AND bank=?" if bank else ""),
                           (run_key, case_id, bank) if bank else (run_key, case_id))
     return {"case": {"run_key": run_key, "case_id": case_id, "kind": c["kind"], "status": c["status"], "outcome": c["outcome"], "bank": c["bank"],
                      "banks": db.loads(c["banks"], []), "stolen": c["stolen"], "frozen": c["frozen"], "escaped": c["escaped"],
-                     "headline": c["headline"], "opened_at": c["opened_at"], "closed_at": c["closed_at"], "urgent": bool(c["urgent"]),
-                     "unsure": bool(c["unsure"]), "linked": db.loads(c["linked"], []), "cost": case_cost(run_key, case_id),
+                     "headline": _mask_foreign(c["headline"], bank) if bank is None or c["bank"] == bank else "A case opened through another bank.", "opened_at": c["opened_at"], "closed_at": c["closed_at"], "urgent": bool(c["urgent"]),
+                     "unsure": bool(c["unsure"]), "linked": _visible_links(run_key, db.loads(c["linked"], []), bank), "cost": case_cost(run_key, case_id),
                      "message_to_caller": c["message_to_caller"] if bank is None or c["bank"] == bank else None,
                      "report_to_bank": _mask_foreign(c["report_to_bank"], bank)},
             "steps": steps, "messages": messages, "freezes": freezes, "map": graph, "corrections": corrections,
