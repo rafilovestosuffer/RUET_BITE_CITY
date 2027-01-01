@@ -77,30 +77,6 @@ async def issue(case: dict, kind: str, body: dict, key: str, purpose: str, banks
     return True
 
 
-async def retry_unsent(run_key: str) -> int:
-    """Send again every action a bank did not take (503, 504, network), with its stored body and its original key.
-
-    The key makes this safe: if the first attempt did reach the bank, the bank returns that same action instead of
-    making a second one. Called by the housekeeper; returns how many went through.
-    """
-    sent = 0
-    for row in db.rows("SELECT * FROM actions WHERE run_key=? AND status IN ('RETRY','PLANNED') AND tries < 8 AND created < ?", (run_key, db.now() - 2)):
-        body = {k: v for k, v in db.loads(row["body"], {}).items() if k != "_key"}
-        try:
-            started = await city.start_action(_run_id(run_key), row["case_id"], body, row["idem"])
-        except CityError as exc:
-            final = not (exc.status in (0, 429) or exc.status >= 500)
-            db.run("UPDATE actions SET status=?, tries=tries+1, error=? WHERE idem=?", ("FAILED" if final else "RETRY", exc.code, row["idem"]))
-            if final:
-                failure(run_key, row["case_id"], None, f"{row['type']} given up", f"{exc.code}: {exc.message}")
-            continue
-        db.run("UPDATE actions SET status='SENT', action_id=?, ready_at=?, error=NULL WHERE idem=?", (started["action_id"], started.get("ready_at"), row["idem"]))
-        step(run_key, row["case_id"], f"{row['type']} went through on retry", f"attempt {row['tries'] + 1}",
-             reasons=["The same request with the same key was sent again; the bank cannot have taken it twice."], detail={"body": body})
-        sent += 1
-    return sent
-
-
 def open_actions(case: dict, kind: str | None = None) -> list[dict]:
     found = db.rows("SELECT * FROM actions WHERE run_key=? AND case_id=? AND status IN ('PLANNED','SENT','RETRY')",
                     (case["run_key"], case["case_id"]))

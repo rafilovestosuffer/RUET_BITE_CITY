@@ -187,38 +187,6 @@ def test_a_police_report_must_match_both_the_transfer_and_its_amount():
     assert judge_file({"transfer_refs": ["TX-1"], "amount": 5000}, {})[0] == "PENDING_LEDGER_MATCH"
 
 
-def test_a_timed_out_request_is_really_sent_again_by_the_housekeeper():
-    """The review's finding: after a timeout the action sat in RETRY because nothing sent it again."""
-    from app.city.client import CityError
-    from app.core import engine
-    from app.core.records import new_case
-    from app.store import db
-
-    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-3:1', 't', 'R-3', 1, 0) ON CONFLICT DO NOTHING")
-    case = new_case("t:R-3:1", "K-1", "THEFT", "OHB", "C-1", {}, "")
-    keys: list[str] = []
-
-    class TimesOutOnce:
-        async def start_action(self, run_id, case_id, body, idem):
-            keys.append(idem)
-            assert "_key" not in body
-            if len(keys) == 1:
-                raise CityError(504, "BANK_TIMEOUT", "no answer")
-            return {"action_id": "A-7", "ready_at": "2027-01-01T23:20:00+06:00"}
-
-    real, engine.city = engine.city, TimesOutOnce()
-    try:
-        body = {"account_id": "OH-1", "amount": 5000, "basis": "OH-M05", "evidence": ["TX-1", "OH-1"]}
-        assert asyncio.run(engine.issue(case, "REQUEST_FREEZE", body, "freeze:OH-1:0", "test", ["OHB"])) is False
-        db.run("UPDATE actions SET created=created-10 WHERE run_key='t:R-3:1'")
-        assert engine._covered(case, "OH-1") == 5000                      # still counted, so advance() sends no second request
-        assert asyncio.run(engine.retry_unsent("t:R-3:1")) == 1            # the housekeeper sends the stored one again
-    finally:
-        engine.city = real
-    row = db.row("SELECT status, action_id FROM actions WHERE run_key='t:R-3:1'")
-    assert (row["status"], row["action_id"]) == ("SENT", "A-7") and len(set(keys)) == 1
-
-
 def test_a_result_applied_twice_changes_nothing_the_second_time():
     """A crash between storing a result and finishing it replays the event: the effects must not double."""
     from app.core import engine
@@ -480,3 +448,43 @@ def test_more_phone_formats_and_a_bare_code_that_overtook_its_action():
     assert "569847" not in event["result"]["text"]
     kept = protect_codes({"kind": "ACTION_RESULT", "run_id": "R-99", "action_id": "A-unknown", "result": {"status": "AVAILABLE", "text": "ami 85000 taka pathaisi rat 11tar dike, bujhte parini"}})
     assert "85000" in kept["result"]["text"]                       # an ordinary answer is not mistaken for a code
+
+
+def test_a_stalled_case_does_not_keep_another_customers_case_from_opening():
+    """The intake lock covers only finding and opening the case; the slow work of one case runs outside it."""
+    from app.core import pipeline
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen, starts_at) VALUES ('t:R-13:1', 't', 'R-13', 1, 0, '2027-01-01T23:00:00+06:00') ON CONFLICT DO NOTHING")
+    opened: list[str] = []
+
+    class City:
+        async def open_case(self, run_id, message_ids):
+            opened.append(message_ids[0])
+            return f"K-{len(opened)}"
+
+    async def play():
+        stall, order = asyncio.Event(), []
+
+        async def slow_advance(run_key, case_id, **kwargs):
+            if case_id == "K-1":
+                await stall.wait()                 # the first case hangs on a slow bank or file
+            order.append(case_id)
+
+        def message(mid, customer, account):
+            return {"id": mid, "run_id": "R-13", "bank": "BCB", "text": "", "attachments": [], "customer": {"id": customer, "name": customer, "accounts": [account]}}
+
+        real_city, real_advance = pipeline.city, pipeline.advance
+        pipeline.city, pipeline.advance = City(), slow_advance
+        try:
+            first = asyncio.create_task(pipeline.theft_intake("t:R-13:1", message("M-1", "C-1", "BC-1"), {"story": "TRICKED"}, ["TX-100"]))
+            await asyncio.sleep(0.05)
+            second = await asyncio.wait_for(pipeline.theft_intake("t:R-13:1", message("M-2", "C-2", "BC-2"), {"story": "TRICKED"}, ["TX-200"]), timeout=2)
+            assert second == "case" and order == ["K-2"] and not first.done()      # the second case opened and moved while the first hangs
+            stall.set()
+            assert await first == "case"
+        finally:
+            pipeline.city, pipeline.advance = real_city, real_advance
+
+    asyncio.run(play())
+    assert opened == ["M-1", "M-2"]

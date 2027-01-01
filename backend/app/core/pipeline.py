@@ -307,52 +307,66 @@ def intake_lock(run_key: str) -> asyncio.Lock:
     """One message at a time decides "same matter or a new case" in a run.
 
     Messages are read in parallel, so without this two people writing about the same theft in the same second would
-    both find no case and open two, and the same money could be asked for twice.
+    both find no case and open two, and the same money could be asked for twice. The lock is held only while the case
+    is found or opened and the message tied to it; reading attachments, tracing and acting happen after it is
+    released, so one slow case never keeps another customer's case from opening.
     """
     return _intake.setdefault(run_key, asyncio.Lock())
 
 
 async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> str:
+    later: list = []
     async with intake_lock(run_key):
-        return await _theft_intake(run_key, m, read, refs)
+        result = await _theft_intake(run_key, m, read, refs, later)
+    for work in later:
+        await work()
+    return result
 
 
 async def release_intake(run_key: str, m: dict, read: dict) -> str:
+    later: list = []
     async with intake_lock(run_key):
-        return await _release_intake(run_key, m, read)
+        result = await _release_intake(run_key, m, read, later)
+    for work in later:
+        await work()
+    return result
 
 
-async def _theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> str:
+async def _theft_intake(run_key: str, m: dict, read: dict, refs: list[str], later: list) -> str:
     run_id, customer = m["run_id"], m["customer"]
     existing = _find_theft_case(run_key, refs, customer, read)
     if existing and existing["status"] == "OPEN":
-        async with engine.lock_for(run_key, existing["case_id"]):
-            case = load_case(run_key, existing["case_id"])
-            try:
-                await city.add_message(run_id, case["case_id"], m["id"])
-            except CityError as exc:
-                if exc.code != "MESSAGE_IN_CASE":
-                    raise
-            s = case["state"]
-            s.setdefault("messages", []).append(m["id"])
-            s["caller_accounts"] = sorted(set(s.get("caller_accounts", [])) | set(customer.get("accounts", [])))
-            second_owns = any(t["from_account"] in customer.get("accounts", []) for t in s.get("transfers", {}).values())
-            callers = s.setdefault("callers", [{"customer": case["customer_id"], "owns": bool(s.get("caller_owns"))}])
-            callers.append({"customer": customer["id"], "owns": second_owns})
-            s["all_callers_own"] = all(c["owns"] for c in callers)      # one caller without the right is enough: a shared text uses the least
-            if read.get("story") not in (None, "NOT_STATED") and s.get("story", "NOT_STATED") == "NOT_STATED":
-                s["story"] = read["story"]
-            for ref in refs:
-                if ref not in s.setdefault("claimed_refs", []):
-                    s["claimed_refs"].append(ref)
-            step(run_key, case["case_id"], "Another message about the same theft was added to this case", read.get("summary", ""),
-                 reasons=["It names the same transfer, comes from the same customer, or reports the same amount for the same person: one matter, not two."],
-                 message_id=m["id"], banks=case["banks"])
-            for att in m.get("attachments", []):
-                await engine.take_in_file(case, att)
-            save_case(case)
+        try:
+            await city.add_message(run_id, existing["case_id"], m["id"])
+        except CityError as exc:
+            if exc.code != "MESSAGE_IN_CASE":
+                raise
         db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (existing["case_id"], run_key, m["id"]))
-        await advance(run_key, existing["case_id"])
+
+        async def join() -> None:       # after the intake lock: under the case's own lock, which a busy case may hold for a while
+            async with engine.lock_for(run_key, existing["case_id"]):
+                case = load_case(run_key, existing["case_id"])
+                s = case["state"]
+                if m["id"] not in s.setdefault("messages", []):
+                    s["messages"].append(m["id"])
+                    s["caller_accounts"] = sorted(set(s.get("caller_accounts", [])) | set(customer.get("accounts", [])))
+                    second_owns = any(t["from_account"] in customer.get("accounts", []) for t in s.get("transfers", {}).values())
+                    callers = s.setdefault("callers", [{"customer": case["customer_id"], "owns": bool(s.get("caller_owns"))}])
+                    callers.append({"customer": customer["id"], "owns": second_owns})
+                    s["all_callers_own"] = all(c["owns"] for c in callers)      # one caller without the right is enough: a shared text uses the least
+                    if read.get("story") not in (None, "NOT_STATED") and s.get("story", "NOT_STATED") == "NOT_STATED":
+                        s["story"] = read["story"]
+                    for ref in refs:
+                        if ref not in s.setdefault("claimed_refs", []):
+                            s["claimed_refs"].append(ref)
+                    step(run_key, case["case_id"], "Another message about the same theft was added to this case", read.get("summary", ""),
+                         reasons=["It names the same transfer, comes from the same customer, or reports the same amount for the same person: one matter, not two."],
+                         message_id=m["id"], banks=case["banks"])
+                for att in m.get("attachments", []):
+                    await engine.take_in_file(case, att)
+                save_case(case)
+            await advance(run_key, existing["case_id"])
+        later.append(join)
         return "added"
     case_id = await _open_city_case(run_id, m["id"])
     db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
@@ -366,22 +380,29 @@ async def _theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> s
         case = new_case(run_key, case_id, "DUPLICATE", m["bank"], customer["id"], state, read.get("summary", "")[:140])
         case["state"]["caller_owns"] = any(t["from_account"] in customer.get("accounts", []) for t in existing["state"].get("transfers", {}).values())
         step(run_key, case_id, "Opened a case for a repeated report", f"already covered by case {existing['case_id']}", message_id=m["id"], banks=[m["bank"]])
-        await engine.close(case, "DUPLICATE", [f"Case {existing['case_id']} already covered this transfer and ended as {existing.get('outcome')}.",
-                                               "Nothing is done twice for the same money."], evidence=refs)
+        save_case(case)
+
+        async def close_duplicate() -> None:
+            async with engine.lock_for(run_key, case_id):
+                await engine.close(load_case(run_key, case_id), "DUPLICATE", [f"Case {existing['case_id']} already covered this transfer and ended as {existing.get('outcome')}.",
+                                                                               "Nothing is done twice for the same money."], evidence=refs)
+        later.append(close_duplicate)
         return "duplicate"
     case = new_case(run_key, case_id, "THEFT", m["bank"], customer["id"], state, read.get("summary", "")[:140])
     step(run_key, case_id, "Opened a case", "theft report", reasons=["The caller reports stolen money; every action needs a case."],
          message_id=m["id"], banks=[m["bank"]])
-    async with engine.lock_for(run_key, case_id):
-        case = load_case(run_key, case_id)
-        for att in m.get("attachments", []):
-            await engine.take_in_file(case, att)
-        save_case(case)
-    await advance(run_key, case_id)
+    async def start() -> None:          # the case exists, so the intake lock is free for the next customer
+        async with engine.lock_for(run_key, case_id):
+            case = load_case(run_key, case_id)
+            for att in m.get("attachments", []):
+                await engine.take_in_file(case, att)
+            save_case(case)
+        await advance(run_key, case_id)
+    later.append(start)
     return "case"
 
 
-async def _release_intake(run_key: str, m: dict, read: dict) -> str:
+async def _release_intake(run_key: str, m: dict, read: dict, later: list) -> str:
     run_id, customer, lang = m["run_id"], m["customer"], read.get("language", "en")
     own = customer.get("accounts", [])
     open_case = db.row("SELECT case_id FROM cases WHERE run_key=? AND kind='RELEASE' AND status='OPEN' AND customer_id=?", (run_key, customer["id"]))
@@ -392,12 +413,15 @@ async def _release_intake(run_key: str, m: dict, read: dict) -> str:
             if exc.code != "MESSAGE_IN_CASE":
                 raise          # a bank or the city did not answer: the event fails visibly and is tried again
         db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (open_case["case_id"], run_key, m["id"]))
-        async with engine.lock_for(run_key, open_case["case_id"]):
-            case = load_case(run_key, open_case["case_id"])
-            if m["id"] not in case["state"].setdefault("messages", []):
-                case["state"]["messages"].append(m["id"])
-                save_case(case)
-        step(run_key, open_case["case_id"], "Another message from the same customer was added", read.get("summary", ""), message_id=m["id"], banks=[m["bank"]])
+
+        async def join() -> None:
+            async with engine.lock_for(run_key, open_case["case_id"]):
+                case = load_case(run_key, open_case["case_id"])
+                if m["id"] not in case["state"].setdefault("messages", []):
+                    case["state"]["messages"].append(m["id"])
+                    save_case(case)
+                    step(run_key, open_case["case_id"], "Another message from the same customer was added", read.get("summary", ""), message_id=m["id"], banks=[m["bank"]])
+        later.append(join)
         return "added"
     frozen, foreign = [], [a for a in read.get("accounts", []) if a not in own]
     for account in list(own) + foreign:
@@ -429,7 +453,7 @@ async def _release_intake(run_key: str, m: dict, read: dict) -> str:
                    else "The account is not in the caller's login: the full identity check of City Notice 2 comes first."),
                   "A release needs a full check: owning the account is not enough, the explanation must match the records."],
          unsure=[] if target["owned"] else ["who owns the account"], message_id=m["id"], banks=case["banks"])
-    await advance(run_key, case_id)
+    later.append(lambda: advance(run_key, case_id))
     return "case"
 
 
