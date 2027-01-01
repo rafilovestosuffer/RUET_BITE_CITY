@@ -194,6 +194,40 @@ async def take_in_file(case: dict, att: dict) -> None:
          banks=case["banks"], detail={"read": read, "status": verdict})
 
 
+async def _read_files_again(case: dict, now: str) -> None:
+    """A scan that no model could read is tried again three city minutes later, at most three times.
+
+    A model outage is usually short, and the file may be the police report a freeze is waiting for: without this, a
+    report that arrived during the outage would stay unread for the rest of the run and the temporary freeze would end.
+    """
+    s = case["state"]
+    for f in s.get("files", []):
+        if not (f.get("read") or {}).get("unread") or f.get("reads", 1) >= 4 or case["status"] != "OPEN":
+            continue
+        last = f.get("read_at")
+        if last and (datetime.fromisoformat(now) - datetime.fromisoformat(last)).total_seconds() < 180:
+            continue
+        f["read_at"] = now
+        if not last:
+            continue            # first sight after the failed reading: note the time, try on a later look
+        f["reads"] = f.get("reads", 1) + 1
+        try:
+            pdf = await city.file(_run_id(case["run_key"]), f["id"])
+            read = scrub(await read_file(pdf, {"run_key": case["run_key"], "case_id": case["case_id"]}))
+        except Exception:  # noqa: BLE001
+            continue
+        if read.get("unread"):
+            continue
+        verdict, why = judge_file(read, s)
+        f.update(kind=read.get("kind"), status=verdict, matches=verdict == "VERIFIED", read=read)
+        for ref in read.get("transfer_refs", []):
+            _add_lead(s, ref, f"the file {f.get('name', f['id'])}")
+        step(case["run_key"], case["case_id"], f"Read the file {f.get('name', f['id'])} on a later attempt",
+             f"{verdict.replace('_', ' ').lower()}: {read.get('summary', '')}", evidence=[f["id"]] if verdict == "VERIFIED" else [],
+             reasons=[f"No model could read it at first (attempt {f['reads']}).", f"Kind of file: {str(read.get('kind')).replace('_', ' ').lower()}.", why],
+             banks=case["banks"], detail={"read": read, "status": verdict})
+
+
 def _add_lead(s: dict, ref: str, source: str) -> None:
     known = set(s.get("claimed_refs", [])) | set(s.get("transfers", {})) | {x["ref"] for x in s.setdefault("leads", [])}
     if ref not in known:
@@ -756,6 +790,7 @@ def _totals(case: dict) -> tuple[int, int, int]:
 async def advance_theft(case: dict, closing: bool = False, force_close: bool = False, last_call: bool = False) -> None:
     s, run_key, case_id = case["state"], case["run_key"], case["case_id"]
     now = city_now(run_key)
+    await _read_files_again(case, now)
     await _find_seeds(case)
     story = s.get("story", "NOT_STATED")
 

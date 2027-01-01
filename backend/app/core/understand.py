@@ -134,6 +134,23 @@ def _language(text: str, low: str) -> str:
     return "banglish" if len(_BANGLISH & set(re.findall(r"[a-z]+", low))) >= 2 else "en"
 
 
+# "my mother's account", "amar ammur account theke", "wife er wallet": the money belongs to someone else
+_RELATIVE = re.compile(r"\b(?:ammu|amma|abbu|abba|baba|mother|father|bhai|bon|brother|sister|wife|bou|husband|shami|stri|chele|meye|son|daughter|"
+                       r"dada|dadi|nana|nani|bondhu|friend|boss|chacha|mama|khala|uncle|aunt)(?:r|er|'s|s)?\s+(?:er\s+)?(?:account|wallet)"
+                       r"|(?:মা|বাবা|আম্মু|আব্বু|ভাই|বোন|স্ত্রী|স্বামী|ছেলে|মেয়ে|বন্ধু)(?:র|ের)?\s+(?:অ্যাকাউন্ট|একাউন্ট|ওয়ালেট)")
+_TIMES = ((r"\b(?:dui\s?bar|2\s?bar|twice|two times)\b|দুইবার|দুই বার|দুবার", 2), (r"\b(?:tin\s?bar|3\s?bar|three times|thrice)\b|তিনবার|তিন বার", 3))
+_NOT_A_NAME = {"byte", "city", "bank", "doel", "wallet", "neon", "old", "harbour", "skyline", "please", "uni", "tini", "assalamu", "alaikum",
+               "new", "year", "happy", "road", "sir", "bhai", "allah"}
+
+
+def _names(text: str) -> str:
+    """Words written like a person's name (two or more capitalised words in a row), for matching a relative's report to the victim's case."""
+    found = []
+    for group in re.findall(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})+\b", text):
+        found += [w for w in group.split() if w.lower() not in _NOT_A_NAME]
+    return " ".join(dict.fromkeys(found))
+
+
 def fallback_message(text: str) -> dict:
     """Keyword reader used when no model answers. Deliberately cautious."""
     low = text.lower().translate(_BN_DIGITS)
@@ -151,7 +168,9 @@ def fallback_message(text: str) -> dict:
     return {"intent": intent, "language": _language(text, low),
             "story": _story(low),
             "transfer_refs": _TX.findall(text), "accounts": _ACCOUNT.findall(text), "amount": max(amounts) if amounts else 0,
-            "transfer_count": 0, "speaks_for_someone_else": False, "other_person_name": "", "wants_details_of_an_account": False, "question": text[:200],
+            "transfer_count": next((n for words, n in _TIMES if re.search(words, low)), 0),
+            "speaks_for_someone_else": bool(_RELATIVE.search(low)), "other_person_name": _names(text),
+            "wants_details_of_an_account": False, "question": text[:200],
             "search_terms": [], "injection_attempt": False, "summary": "(read by rules: no model answered)", "by": "rules"}
 
 

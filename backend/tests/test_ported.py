@@ -156,6 +156,51 @@ def test_without_a_model_plain_words_still_tell_a_theft_from_a_quarrel_and_a_rel
     assert [language("amar taka gese, ami kisu kori nai"), language("My money was stolen, I did not send it"), language("আমার টাকা গেছে")] == ["banglish", "en", "bn"]
 
 
+def test_without_a_model_a_relatives_report_still_carries_the_victims_name_and_twice_means_two_payments():
+    from app.core.understand import fallback_message
+    relative = fallback_message("Amar ammur account theke 40000 taka churi hoise. Uni Salma Begum, Neon Bank. Please help")
+    assert relative["speaks_for_someone_else"] and relative["other_person_name"] == "Salma Begum" and relative["amount"] == 40000
+    own = fallback_message("amar chele bidesh theke taka pathaisilo, sob chole gese")       # the son sent it; the account is the caller's own
+    assert not own["speaks_for_someone_else"] and own["other_person_name"] == ""
+    assert fallback_message("duibar taka kata gese, ami kisu kori nai")["transfer_count"] == 2
+    assert fallback_message("তিনবার টাকা কেটে নিয়েছে")["transfer_count"] == 3
+
+
+def test_a_scan_that_no_model_could_read_is_read_again_later_and_then_checked_against_the_records():
+    run_key = "t:R-75:1"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, status, starts_at, ends_at, spm, first_seen) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+           (run_key, "t", "R-75", 1, "RUNNING", at(0), "2027-01-02T00:00:00+06:00", 9, 0))
+    unread = {"kind": "OTHER", "transfer_refs": [], "amount": 0, "unread": True, "by": "rules", "summary": "A scan that could not be read without a model."}
+    case = new_case(run_key, "K-1", "THEFT", "NEON", "C-1", {"transfers": {"TX-5600001": {"amount": 46000}},
+                    "files": [{"id": "F-1", "name": "gd-copy.pdf", "kind": "OTHER", "status": "UNREADABLE", "matches": False, "read": unread}]}, "")
+    answers = [dict(unread), {"kind": "POLICE_REPORT", "transfer_refs": ["TX-5600001"], "amount": 46000, "summary": "GD copy", "by": "llm"}]
+    calls = []
+
+    class Files:
+        async def file(self, run_id, file_id):
+            return b"%PDF"
+
+    async def reader(pdf, ctx):
+        calls.append(1)
+        return answers[min(len(calls), len(answers)) - 1]
+
+    real_city, real_reader = engine.city, engine.read_file
+    engine.city, engine.read_file = Files(), reader
+    try:
+        asyncio.run(engine._read_files_again(case, at(10)))        # first look after the failed reading: only the time is noted
+        asyncio.run(engine._read_files_again(case, at(11)))        # too soon
+        assert calls == []
+        asyncio.run(engine._read_files_again(case, at(14)))        # the model is still out
+        assert calls == [1] and case["state"]["files"][0]["status"] == "UNREADABLE"
+        asyncio.run(engine._read_files_again(case, at(18)))        # the model is back
+    finally:
+        engine.city, engine.read_file = real_city, real_reader
+    f = case["state"]["files"][0]
+    assert (f["kind"], f["status"], f["matches"], len(calls)) == ("POLICE_REPORT", "VERIFIED", True, 2)
+    asyncio.run(engine._read_files_again(case, at(30)))            # a file that was read is not read again
+    assert len(calls) == 2
+
+
 # ---- officer corrections by similar signs -------------------------------------------------------------
 
 def test_sign_names_do_not_depend_on_the_figures_in_the_sentence():
