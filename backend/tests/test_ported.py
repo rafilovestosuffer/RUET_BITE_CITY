@@ -108,6 +108,26 @@ def test_a_police_report_with_a_text_layer_is_read_without_a_model_and_still_che
     assert receipt["kind"] == "OTHER" and receipt["amount"] == 85000        # not every paper is a police report
 
 
+def test_without_a_model_plain_words_still_tell_a_theft_from_a_quarrel_and_a_release():
+    from app.core.understand import fallback_message
+
+    def read(text):
+        found = fallback_message(text)
+        return found["intent"], found["story"]
+
+    assert read("amar 40 hajar taka gese, ami kisu kori nai") == ("THEFT_REPORT", "UNAUTHORISED")
+    assert read("ekjon bank er lok bole code nilo, tarpor taka nai") == ("THEFT_REPORT", "TRICKED")
+    assert read("লটারির কথা বলে টাকা নিয়েছে, এখন ফোন বন্ধ") == ("THEFT_REPORT", "TRICKED")
+    # the thief's own words ("sent by mistake") quoted by the victim of a refund trick are never read as a mistake
+    assert read("ekjon bollo bhul kore taka pathaise, ferot dilam, pore dekhi se kisu pathay nai") == ("THEFT_REPORT", "TRICKED")
+    assert read("please ei taka ta atkan, eta amar na") == ("THEFT_REPORT", "NOT_STATED")       # a request to hold is not yet a story
+    assert read("order korsi, product deliver kore nai, seller fraud") == ("THEFT_REPORT", "GOODS_DISPUTE")   # a quarrel wins: no freeze on words
+    assert read("amar account theke taka tulte parchi na, keno?")[0] == "RELEASE_REQUEST"
+    assert read("টাকা আটকে আছে, খুলে দিন")[0] == "RELEASE_REQUEST" and read("টাকাটা আটকান, আমি পাঠাইনি")[0] == "THEFT_REPORT"
+    assert read("Shukrobar branch khola thakbe?") == ("QUESTION", "NOT_STATED")
+    assert read("dhonnobad, apnader service bhalo") == ("OTHER", "NOT_STATED")
+
+
 # ---- officer corrections by similar signs -------------------------------------------------------------
 
 def test_sign_names_do_not_depend_on_the_figures_in_the_sentence():

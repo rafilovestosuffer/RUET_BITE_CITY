@@ -97,8 +97,30 @@ _ACCOUNT = re.compile(r"\b(?:BC|DW|NB|OH|SK)-\d{3,}\b")
 _BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _THEFT = ("chole ge", "chole gac", "churi", "chor", "hack", "stolen", "scam", "fraud", "protarok", "protarona", "thok",
           "চুরি", "চলে গে", "প্রতারণ", "ঠক", "হ্যাক", "kete ni", "কেটে নি", "unauthori", "without my", "otp")
-_RELEASE = ("unfreeze", "release", "khule d", "freeze tule", "frozen", "blocked", "ফ্রিজ তুল", "খুলে দ", "আটক", "atke", "block kor")
+# More ways to say "my money is gone and I did not send it" (Banglish, Bangla, English): used with _THEFT for the intent and the story.
+_GONE = ("taka gese", "taka gece", "taka geche", "taka gache", "taka gayeb", "taka udhao", "taka kete", "টাকা গেছে", "টাকা গায়েব", "টাকা উধাও",
+         "টাকা কেটে", "taka kata", "kata gese", "টাকা কাটা", "pathai nai", "pathaini", "পাঠাইনি", "ami kori nai", "ami korini", "আমি করিনি",
+         "kisu kori nai", "kichu kori nai", "কিছু করিনি", "i did not", "i didn't", "not authori")
+# A plain request to stop money: it opens a theft report, but it is not yet a story of how the money left.
+_HOLD = ("atkan", "atkao", "আটকান", "আটকাও", "freeze kor", "ফ্রিজ কর", "stop the transfer", "stop the payment")
+# Words of a lie that made the caller send the money themselves: the story is TRICKED.
+_TRICK = ("protarok", "protarona", "প্রতারণ", "প্রতারক", "thok", "ঠক", "scam", "fraud", "fake", "bhuya", "ভুয়া", "dhoka", "ধোঁকা", "lottery",
+          "লটারি", "prize", "puroshkar", "পুরস্কার", "otp", "pathay nai", "pathayni", "পাঠায়নি", "পাঠায় নাই", "mittha", "মিথ্যা", "pretend", "code ni", "pin ni", "কোড নি", "পিন নি")
+_RELEASE = ("unfreeze", "release", "khule d", "freeze tule", "frozen", "blocked", "ফ্রিজ তুল", "খুলে দ", "আটকে", "atke", "block kor",
+            "tulte parchi na", "tulte pari na", "তুলতে পারছি না", "তুলতে পারি না")
 _GOODS = ("deliver", "ডেলিভারি", "product", "ponno", "পণ্য", "order", "refund", "kharap", "নষ্ট", "seller")
+
+
+def _story(low: str) -> str:
+    """The caller's story from plain words. A quarrel over goods wins (no freeze on words alone); "sent by mistake" is never
+    read from keywords, because in a refund trick those are the thief's words, quoted by the victim."""
+    if any(k in low for k in _GOODS):
+        return "GOODS_DISPUTE"
+    if any(k in low for k in _TRICK):
+        return "TRICKED"
+    if any(k in low for k in _THEFT + _GONE):
+        return "UNAUTHORISED"
+    return "NOT_STATED"
 
 
 def fallback_message(text: str) -> dict:
@@ -107,13 +129,13 @@ def fallback_message(text: str) -> dict:
     intent = "OTHER"
     if any(k in low for k in _RELEASE):
         intent = "RELEASE_REQUEST"
-    elif any(k in low for k in _THEFT) or _TX.search(text):
+    elif any(k in low for k in _THEFT + _GONE + _TRICK + _HOLD) or _TX.search(text):
         intent = "THEFT_REPORT"
     elif "?" in text or "ki " in low or "কি" in text or "কখন" in text:
         intent = "QUESTION"
     amounts = [int(a.replace(",", "")) for a in re.findall(r"\b\d[\d,]{2,8}\b", low)]
     return {"intent": intent, "language": "bn" if re.search(r"[\u0980-\u09ff]", text) else "en",
-            "story": "GOODS_DISPUTE" if any(k in low for k in _GOODS) else "NOT_STATED",
+            "story": _story(low),
             "transfer_refs": _TX.findall(text), "accounts": _ACCOUNT.findall(text), "amount": max(amounts) if amounts else 0,
             "transfer_count": 0, "speaks_for_someone_else": False, "other_person_name": "", "wants_details_of_an_account": False, "question": text[:200],
             "search_terms": [], "injection_attempt": False, "summary": "(read by rules: no model answered)", "by": "rules"}
