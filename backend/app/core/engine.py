@@ -50,9 +50,11 @@ async def issue(case: dict, kind: str, body: dict, key: str, purpose: str, banks
     row = db.row("SELECT * FROM actions WHERE idem=?", (idem,))
     if row and row["status"] in ("SENT", "DONE"):
         return True
-    if row and (row["status"] == "FAILED" or row["tries"] >= 5):
+    if row and row["status"] == "FAILED":
         return False
     full = {"type": kind, **body}
+    if row:     # the key is tied to the body first stored: send that one again, never a new body under an old key
+        full = {k: v for k, v in db.loads(row["body"], {}).items() if k != "_key"}
     if not row:
         db.run("INSERT INTO actions (idem, run_key, case_id, type, body, purpose, created) VALUES (?,?,?,?,?,?,?)",
                (idem, run_key, case_id, kind, db.dumps({**full, "_key": key}), purpose, db.now()))
@@ -195,7 +197,7 @@ async def take_in_file(case: dict, att: dict) -> None:
             s["claimed_refs"].append(ref)
     step(case["run_key"], case["case_id"], f"Read the file {att.get('name', att['id'])}", f"{verdict.replace('_', ' ').lower()}: {read.get('summary', '')}",
          evidence=[att["id"]] if verdict == "VERIFIED" else [],
-         reasons=[f"It is a {str(read.get('kind')).replace('_', ' ').lower()}.", why],
+         reasons=[f"Kind of file: {str(read.get('kind')).replace('_', ' ').lower()}.", why],
          unsure=["the file could not be read"] if verdict == "UNREADABLE" else [], banks=case["banks"], detail={"read": read, "status": verdict})
 
 
@@ -410,8 +412,21 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         unsure.append(f"{h.bank} is not connected: its balance is hidden, so we assume the account was empty before")
     if judged["verdict"] == "UNCLEAR":
         unsure.append("whether this account holder is part of the theft")
+    signs = len(judged["suspicious"])
+    if decision == "NO_FREEZE":
+        sure = "high" if len(judged["honest"]) >= 2 and not signs else "medium"
+        sure_why = "two or more signs of an honest receiver and no warning sign" if sure == "high" else "honest signs outweigh the warning signs"
+    elif decision == "FREEZE":
+        verified = h.hop == 1 and s.get("caller_owns") and story in THEFT_STORY
+        sure = "high" if signs >= 3 or (verified and signs >= 1) else "medium" if signs >= 2 or verified else "low"
+        sure_why = {"high": "the owner reports a theft of a real transfer and the account shows warning signs" if verified else "three or more warning signs",
+                    "medium": "a real transfer and a theft story from its owner, no sign on the account yet" if verified and signs < 2 else "two warning signs",
+                    "low": "a real transfer and one warning sign or a report from someone who is not the owner; the freeze can be undone"}[sure]
+    else:
+        sure, sure_why = "low", "not enough to act on: the account is only watched"
+    why = [f"How sure: {sure} ({sure_why})."] + why
     memo.update({"verdict": judged["verdict"], "decision": decision, "suspicious": judged["suspicious"], "honest": judged["honest"],
-                 "unsure": unsure, "bank": h.bank, "hop": h.hop})
+                 "unsure": unsure, "bank": h.bank, "hop": h.hop, "sure": sure})
 
     said = f"{decision}:{want}:{judged['verdict']}"
     fresh = said != memo["said"]
@@ -628,7 +643,27 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
 
     told = set(s.get("stories", [])) | ({story} if story != "NOT_STATED" else set())
     suspects = [a for a in s.get("accounts", {}).values() if a.get("verdict") == "SUSPECT"]
-    if told and told <= set(NOT_THEFT) and not suspects and not db.rows("SELECT 1 FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE')", (run_key, case_id)):
+    # no theft by the caller's own account of it: every story they told is a quarrel or a mistake. Against an account with
+    # warning signs we need them to say so twice (one answer can be misread) before we undo anything.
+    no_theft = bool(told) and told <= set(NOT_THEFT) and (not suspects or len(s.get("stories", [])) >= 2)
+    ours = db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (run_key, case_id))
+    if no_theft and ours:
+        # a decision that turned out wrong is reversed by the engine itself, and both reasonings stay on record
+        for f in ours:
+            evidence = [f["account_id"]] + _statements(case)
+            await issue(case, "RELEASE_FREEZE", {"freeze_id": f["freeze_id"], "reason": "The caller's own statement describes a dispute or a mistake, not a theft.",
+                                                 "evidence": evidence}, f"undo:{f['freeze_id']}", "lift our own freeze", [f["bank"]])
+        if not s.get("reversed"):
+            s["reversed"] = True
+            step(run_key, case_id, "Reversed our own decision: the freeze is being lifted", f"{len(ours)} freeze(s), {sum(f['amount'] for f in ours):,} Tk",
+                 reasons=["Before: the caller reported a theft of a real transfer, so the money was frozen (a freeze can be undone).",
+                          "Now: every account the caller has given of it is a quarrel over goods or a payment sent by mistake, which is not stolen money.",
+                          "A wrong freeze harms an innocent person for as long as it lasts, so it is lifted at once."],
+                 evidence=_statements(case), banks=sorted({f["bank"] for f in ours}))
+        if not force_close:
+            save_case(case)      # wait for the banks to lift it; the next event or tick comes back here
+            return
+    if no_theft:
         await close(case, "REJECTED", [
             "The caller describes a quarrel over goods or a payment sent by mistake." if story == "GOODS_DISPUTE"
             else "The caller says they sent the money themselves by mistake.",

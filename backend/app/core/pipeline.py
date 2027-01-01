@@ -244,7 +244,8 @@ async def on_message(run_key: str, m: dict) -> None:
                     if info:
                         own.append(info)
             answer, used = await explain.answer_question(run_key, m["bank"], m["text"], read, own, m["at"][:10], ctx)
-            why = ["Answered from the bank's own notices first, then its documents in force."]
+            why = (["Answered from the caller's own account records: they may ask about their own accounts (City Notice 2)."] if own and not used
+                   else ["Answered from the bank's own notices first, then its documents in force."])
         await city.reply(run_id, m["id"], answer)
         step(run_key, None, "Answered the question", answer[:400], reasons=why, evidence=used, message_id=m["id"], banks=[m["bank"]])
     else:
