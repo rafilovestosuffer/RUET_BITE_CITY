@@ -115,7 +115,8 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
         graph = {"nodes": [{**n, "id": ids[n["account"]], "account": hide.get(n["account"], n["account"]), "via": [] if n["bank"] != bank else n.get("via", []),
                             "signs": [] if n["bank"] != bank else n.get("signs", []), "honest": [] if n["bank"] != bank else n.get("honest", []),
                             "unsure": [] if n["bank"] != bank else n.get("unsure", []),
-                            "reduced": n["bank"] != bank} for n in graph["nodes"]],
+                            "type": n.get("type") if n["bank"] == bank else None, "view": n.get("view") if n["bank"] == bank else None,
+                            "verdict": n.get("verdict") if n["bank"] == bank else None, "reduced": n["bank"] != bank} for n in graph["nodes"]],
                  "edges": [{**e, "from_id": ids.get(e["from"]), "to_id": ids.get(e["to"]), "from": hide.get(e["from"], e["from"]), "to": hide.get(e["to"], e["to"]),
                             "ref": e["ref"] if bank in (e["from_bank"], e["to_bank"]) else ""} for e in graph["edges"]]}
     corrections = db.rows("SELECT * FROM corrections WHERE run_key=? AND case_id=?" + (" AND bank=?" if bank else ""),
@@ -125,7 +126,8 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
                      "headline": _mask_foreign(c["headline"], bank) if bank is None or c["bank"] == bank else "A case opened through another bank.", "opened_at": c["opened_at"], "closed_at": c["closed_at"], "urgent": bool(c["urgent"]),
                      "unsure": bool(c["unsure"]), "linked": _visible_links(run_key, db.loads(c["linked"], []), bank), "cost": case_cost(run_key, case_id),
                      "message_to_caller": c["message_to_caller"] if bank is None or c["bank"] == bank else None,
-                     "report_to_bank": _mask_foreign(c["report_to_bank"], bank)},
+                     "report_to_bank": _mask_foreign(c["report_to_bank"], bank) if bank is None or c["bank"] == bank else
+                     (f"Outcome: {c['outcome']}. The full report went to the bank the customer wrote through; your bank's part is in the steps above." if c["outcome"] else None)},
             "steps": steps, "messages": messages, "freezes": freezes, "map": graph, "corrections": corrections,
             "scope_note": None if bank is None else
             "You see this case because it involves your bank. Steps, accounts and messages of other banks are shown in reduced form: "

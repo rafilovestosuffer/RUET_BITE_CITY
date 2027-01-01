@@ -11,7 +11,7 @@ import re
 from datetime import datetime, timedelta
 
 from ..city.client import CityError, city
-from ..privacy.redact import code_token, scrub
+from ..privacy.redact import scrub
 from ..store import db
 from . import explain
 from .records import city_now, failure, load_case, save_case, step
@@ -153,6 +153,13 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
         return
     if answer.get("evidence_id") and any(x.get("id") == answer["evidence_id"] for x in s.get("statements", [])):
         return      # this answer is already on record (a replayed event)
+    if info == "ONE_TIME_CODE":     # compared as a one-way token; the text never goes to a model
+        token = re.search(r"otp:[0-9a-f]{20}", answer.get("text", ""))
+        s["code_given"] = token.group(0) if token else ""
+        s.setdefault("statements", []).append({"id": answer.get("evidence_id"), "info": info, "read": {"summary": "The caller gave a code." if token else "The caller gave no code."}})
+        step(case["run_key"], case["case_id"], "Caller's answer for ONE_TIME_CODE", "a code was given" if token else "no code in the answer",
+             evidence=[answer.get("evidence_id")], reasons=["Only a one-way token of the code is kept; it is compared with the token of the code that was sent."], banks=case["banks"])
+        return
     read = await read_statement(info, answer.get("text", ""), ctx)
     s.setdefault("statements", []).append({"id": answer.get("evidence_id"), "info": info, "read": read})
     if read.get("story") and read["story"] != "NOT_STATED":
@@ -166,10 +173,6 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
             s["claimed_refs"].append(ref)
     if read.get("amount") and (not s.get("claimed_amount") or info == "AMOUNT_AND_TIME"):
         s["claimed_amount"] = read["amount"]
-    if info == "ONE_TIME_CODE":     # read locally from the caller's own words; only a one-way token is kept
-        digits = re.findall(r"\d{4,8}", answer.get("text", "").translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")))
-        s["code_given"] = code_token(digits[0]) if digits else ""
-        read["code"] = ""
     if info == "RECENT_ACTIVITY":
         s["activity_told"] = {"amounts": list(read.get("amounts", [])) + ([read["amount"]] if read.get("amount") else []),
                               "refs": read.get("transfer_refs", [])}
@@ -224,6 +227,8 @@ def judge_file(read: dict, s: dict) -> tuple[str, str]:
     allowed = {amounts_by_ref[r] for r in named} | {sum(t["amount"] for t in transfers.values())}
     if amount and amount not in allowed:
         return "CONTRADICTORY", f"It names a transfer of this case but gives {amount:,} Tk, which is not what the bank records show; it is not used."
+    if not amount and read.get("kind") == "POLICE_REPORT":
+        return "INCOMPLETE", "It names the transfer but gives no amount; a police report must match both (NB-M03 1.3), so it is not used."
     return "VERIFIED", "The transfer it names is in the bank records" + (" and its amount matches." if amount else "; it gives no amount.")
 
 
@@ -383,15 +388,15 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         decision, why = "NO_FREEZE", ["The account looks like an honest receiver, and an honest receiver's money is not frozen (City Notice 3)."] + judged["honest"]
     elif judged["verdict"] == "SUSPECT":
         decision, why = "FREEZE", judged["suspicious"]
-    elif h.hop == 1 and (story in THEFT_STORY or judged["suspicious"]):
+    elif h.hop == 1 and story in THEFT_STORY:
         # the first account: the transfer is real, the story is one of theft, and the receiver does not look honest
         decision, why = "FREEZE", ["The reported transfer exists in the bank records and reached this account.",
                                    "The caller describes a theft, and nothing in the account's history marks it as an honest receiver.",
                                    "A freeze of reported money needs only a light check and can be undone (City Notice 2)."] + judged["suspicious"]
     elif h.hop == 1:
         # a real transfer proves a payment, not a theft: with no theft story and no warning sign we ask and watch
-        decision, why = "WATCH", ["The transfer is real, but the caller has not said how the money left and the account shows no warning sign.",
-                                  "A transfer alone is not proof of theft, so the account is watched and the caller is asked."]
+        decision, why = "WATCH", ["The transfer is real, but the caller has not said how the money left, and the account shows fewer than two warning signs.",
+                                  "A transfer alone, or one sign alone, is not proof of theft: the account is watched and the caller is asked."] + judged["suspicious"]
     else:
         decision = "WATCH"
         why = ["A later account needs two warning signs before its money is frozen (one sign proves nothing, City Notice 3)."] + judged["suspicious"]
@@ -400,12 +405,15 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     if fix and not (fix["run_key"] == run_key and fix["case_id"] == case_id):
         # bounded: a correction can stop a freeze, but it can start one only where the account itself shows a warning sign;
         # an honest-looking account with none is watched more closely instead, and every request still passes the bank-rule check
-        flipped = "WATCH" if decision == "FREEZE" or not judged["suspicious"] else "FREEZE"
-        if fix["reason_code"] in ("HONEST_RECEIVER", "NOT_A_THEFT") and decision == "FREEZE" or \
-                fix["reason_code"] == "SHOULD_HAVE_FROZEN" and decision != "FREEZE":
-            why = [f"Officer correction #{fix['id']} applied: an officer of {h.bank} marked this kind of decision as wrong "
-                   f"({fix['reason_code'].replace('_', ' ').lower()}: {fix['note']}). Decision changed from {decision} to {flipped}."] + why
-            decision = flipped
+        # A correction changes how careful we are, never the evidence: it can turn an uncertain freeze into a watch, and it can
+        # make us ask and watch where we had let an account go. It never starts a freeze and never overrides a clear verdict.
+        note = f"Officer correction #{fix['id']} applied ({fix['reason_code'].replace('_', ' ').lower()}: {fix['note']}). "
+        if fix["reason_code"] in ("HONEST_RECEIVER", "NOT_A_THEFT") and decision == "FREEZE" and judged["verdict"] != "SUSPECT":
+            why, decision = [note + "Decision changed from FREEZE to WATCH: the evidence here is not strong enough to set the officer's judgement aside."] + why, "WATCH"
+            memo["correction"] = fix["id"]
+        elif fix["reason_code"] == "SHOULD_HAVE_FROZEN" and decision != "FREEZE":
+            why = [note + "The account is watched and the caller is asked again; a freeze still needs the evidence the rule asks for."] + why
+            decision = "WATCH" if not (decision == "NO_FREEZE" and judged["verdict"] == "HONEST" and not judged["suspicious"]) else decision
             memo["correction"] = fix["id"]
     unsure = []
     if judged["assumed_empty_before"]:
@@ -624,7 +632,7 @@ def _snapshot(case: dict, holdings: dict[str, Holding]) -> None:
 def _totals(case: dict) -> tuple[int, int, int]:
     """(permanently frozen, temporarily held, lost to cash) for this case."""
     rows = db.rows("SELECT kind, status, amount FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))
-    permanent = sum(r["amount"] for r in rows if r["kind"] == "PERMANENT" and r["status"] in ("STARTING", "ACTIVE"))
+    permanent = sum(r["amount"] for r in rows if r["kind"] == "PERMANENT" and r["status"] == "ACTIVE")   # STARTING is accepted, not yet holding
     temporary = sum(r["amount"] for r in rows if r["status"] in LIVE) - permanent
     cash = sum(n.get("cash_out", 0) for n in case["state"].get("map", {}).get("nodes", []))
     return permanent, max(temporary, 0), cash
@@ -636,7 +644,18 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
     await _find_seeds(case)
     story = s.get("story", "NOT_STATED")
 
-    if case["status"] != "OPEN":          # a closed case only still minds freezes put under review
+    if case["status"] != "OPEN":          # a closed case still minds its freezes: under review, or placed after the case was rejected
+        if case.get("outcome") in ("REJECTED", "DUPLICATE"):
+            for f in db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (run_key, case_id)):
+                if await issue(case, "RELEASE_FREEZE", {"freeze_id": f["freeze_id"], "reason": "The case was closed as not a theft before the bank placed this freeze.",
+                                                       "evidence": [f["account_id"]] + _statements(case)}, f"undo:{f['freeze_id']}", "lift a freeze placed after rejection", [f["bank"]]):
+                    if f["freeze_id"] not in s.setdefault("late_undo", []):
+                        s["late_undo"].append(f["freeze_id"])
+                        step(run_key, case_id, f"A freeze arrived after the case was rejected: asked {f['bank']} to lift it", f"{f['freeze_id']}, {f['amount']:,} Tk",
+                             reasons=["The bank accepted an earlier request after we had decided this was no theft.", "A wrong freeze harms its owner as long as it lasts, so it is lifted at once."],
+                             evidence=[f["account_id"]] + _statements(case), banks=[f["bank"]])
+            save_case(case)
+            return
         await _mind_freezes(case, now, closing)
         save_case(case)
         return
@@ -647,6 +666,15 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
     # warning signs we need them to say so twice (one answer can be misread) before we undo anything.
     no_theft = bool(told) and told <= set(NOT_THEFT) and (not suspects or len(s.get("stories", [])) >= 2)
     ours = db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (run_key, case_id))
+    asked_freezes = open_actions(case, "REQUEST_FREEZE")
+    if no_theft and asked_freezes and not force_close:
+        if not s.get("undo_waiting"):
+            s["undo_waiting"] = True
+            step(run_key, case_id, "A freeze request is still with the bank while the case turns out to be no theft",
+                 f"{len(asked_freezes)} request(s) pending", reasons=["The case is not closed yet: if the bank accepts the freeze, it is lifted at once; if it rejects it, nothing is left to undo."],
+                 unsure=["whether the bank will still place the freeze"], banks=case["banks"])
+        save_case(case)
+        return
     if no_theft and ours:
         # a decision that turned out wrong is reversed by the engine itself, and both reasonings stay on record
         for f in ours:
@@ -816,7 +844,12 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
     account_id, bank = target["account_id"], target["bank"]
     policy = policy_for(bank, now[:10], run_key)
     rule = policy.release or {}
-    if not s.get("caller_owns") and target.get("view") == "FULL" and not await _identity_check(case, account_id, bank, force_close):
+    if not s.get("caller_owns") and target.get("view") != "FULL":
+        await close(case, "RELEASE_REFUSED", [f"{bank} is not connected, so neither the login nor a one-time code can show that the caller owns this account.",
+                                              "A release needs a full identity check (City Notice 2); without it none is requested. The owner should go to the bank itself."],
+                    unsure=["who owns the account"], evidence=[account_id])
+        return
+    if not s.get("caller_owns") and not await _identity_check(case, account_id, bank, force_close):
         return
     # a bank's answer to a release we already sent comes first, whatever the hour
     if s.get("release_result") == "ACCEPTED":
@@ -965,6 +998,8 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
         # Marked done inside the case lock, together with its effects, so advance() never sees a half-applied result.
         if db.row("SELECT status FROM actions WHERE idem=?", (row["idem"],))["status"] == "DONE":
             return case_id
+        replay = bool(row.get("result"))       # applied once already (a crash before the last line): effects again, timeline not
+        say = (lambda *a, **k: None) if replay else step
         db.run("UPDATE actions SET result=? WHERE idem=?", (db.dumps(result), row["idem"]))   # the result is safe first
         case = load_case(run_key, case_id)
         s = case["state"]
@@ -980,7 +1015,7 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_key, freeze_id) DO UPDATE SET kind=excluded.kind, status='ACTIVE', updated=excluded.updated",
                        (run_key, result["freeze_id"], case_id, account, bank, body["amount"], result.get("kind", "PERMANENT"), "ACTIVE",
                         body["basis"], db.dumps(body["evidence"]), now))
-                step(run_key, case_id, f"{bank} accepted the freeze on {account}",
+                say(run_key, case_id, f"{bank} accepted the freeze on {account}",
                      f"{body['amount']:,} Tk, {result.get('kind', '').lower()}" + (" (renewed)" if result.get("renewed") else ""),
                      reasons=["A temporary freeze ends by itself unless it is confirmed." if result.get("kind") == "TEMPORARY"
                               else "The money is held until the bank returns it to its owner."],
@@ -993,8 +1028,9 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                 memo["said"] = ""
                 db.run("INSERT INTO run_lessons (run_key, bank, basis, reason, note, at) VALUES (?,?,?,?,?,?)",
                           (run_key, bank, body["basis"], reason, f"freeze of {body['amount']} on {account}", now))
-                failure(run_key, case_id, bank, "freeze rejected", reason)
-                step(run_key, case_id, f"{bank} rejected the freeze on {account}", reason,
+                if not replay:
+                    failure(run_key, case_id, bank, "freeze rejected", reason)
+                say(run_key, case_id, f"{bank} rejected the freeze on {account}", reason,
                      reasons=["The bank's answer overrides our reading of its document; the next request is corrected for it.",
                               {"BASIS_INVALID": "That document does not allow this or is not in force.",
                                "EVIDENCE_MISSING": "The rule needs other evidence.",
@@ -1017,13 +1053,13 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                 if result.get("reason") == "FREEZE_ENDED":
                     db.run("UPDATE freezes SET status='LAPSED', updated=? WHERE run_key=? AND freeze_id=?", (now, run_key, body["freeze_id"]))
                 failure(run_key, case_id, f.get("bank"), "confirm rejected", result.get("reason", ""))
-            step(run_key, case_id, f"Confirmation of freeze {body['freeze_id']}", "now permanent" if status == "ACCEPTED" else f"rejected: {result.get('reason')}",
+            say(run_key, case_id, f"Confirmation of freeze {body['freeze_id']}", "now permanent" if status == "ACCEPTED" else f"rejected: {result.get('reason')}",
                  basis=body["basis"], evidence=body["evidence"], banks=[f.get("bank")] if f else case["banks"], actor=f.get("bank", "bank"))
         elif kind == "RELEASE_FREEZE":
             s["release_result"], s["release_reason"] = status, result.get("reason")
             if status == "ACCEPTED":
                 db.run("UPDATE freezes SET status='RELEASED', updated=? WHERE run_key=? AND freeze_id=?", (now, run_key, body["freeze_id"]))
-            step(run_key, case_id, f"Release of freeze {body['freeze_id']}", "lifted" if status == "ACCEPTED" else f"refused: {result.get('reason')}",
+            say(run_key, case_id, f"Release of freeze {body['freeze_id']}", "lifted" if status == "ACCEPTED" else f"refused: {result.get('reason')}",
                  evidence=body.get("evidence", []), banks=case["banks"], actor="bank")
         elif kind == "ESCALATE":
             account = body["account_id"]
@@ -1031,7 +1067,7 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                 s.setdefault("approvals", {})[account] = {"id": result["evidence_id"], "amount": result.get("amount", body["amount"])}
             else:
                 s.setdefault("accounts", {}).setdefault(account, {"lessons": [], "barred": [], "said": ""})["approval_refused"] = result.get("reason")
-            step(run_key, case_id, f"Approval for {body['amount']:,} Tk on {account}", "approved" if status == "APPROVED" else f"refused: {result.get('reason')}",
+            say(run_key, case_id, f"Approval for {body['amount']:,} Tk on {account}", "approved" if status == "APPROVED" else f"refused: {result.get('reason')}",
                  evidence=[result["evidence_id"]] if result.get("evidence_id") else [], banks=[bank_of(account)], actor="bank")
         elif kind == "SEND_CODE":
             s["code_sent"] = result.get("code", "")      # already a one-way token (privacy/redact.py)

@@ -29,6 +29,7 @@ async def receive(request: Request) -> JSONResponse:
         return JSONResponse({"error": "INVALID_BODY"}, status_code=400)
     if event["kind"] == "CONNECTION_CHECK":
         return JSONResponse({"ok": True})
+    event = pipeline.protect_codes(event)
     stored = pipeline.ingest(event)
     if stored:
         pipeline.spawn(pipeline.handle(*stored))

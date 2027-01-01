@@ -19,8 +19,14 @@ _CODE_KEYS = {"code"}
 
 def code_token(code: str) -> str:
     """A one-time code is compared, never kept: only this one-way token is stored."""
-    digits = "".join(ch for ch in str(code) if ch.isdigit())
+    digits = "".join(ch for ch in str(code).translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")) if ch in "0123456789")
     return "otp:" + hashlib.sha256(("golden-hour|" + digits).encode()).hexdigest()[:20] if digits else ""
+
+
+def hide_codes(text: str) -> str:
+    """Replace every 4-8 digit number in a one-time-code answer with its one-way token, before it is stored or read."""
+    plain = text.translate(str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789"))
+    return re.sub(r"(?<![\w-])\d{4,8}(?!\d)", lambda m: code_token(m.group(0)), plain)
 
 
 def mask_text(text: str) -> str:

@@ -6,6 +6,7 @@ import logging
 import time
 
 from ..city.client import CityError, city, city_tag
+from ..privacy.redact import hide_codes
 from ..store import db
 from . import engine, explain, outbox
 from .records import failure, load_case, new_case, note_city_time, save_case, step
@@ -99,6 +100,7 @@ async def catch_up(run_key: str, gap: bool = False) -> int:
     for event in events:
         if event["n"] in held:
             continue
+        event = protect_codes(event)
         db.run("INSERT INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                (run_key, event["n"], event["kind"], event.get("at"), db.dumps(event), _digest(event), time.time()))
         db.run("UPDATE runs SET last_n=? WHERE run_key=? AND last_n<?", (event["n"], run_key, event["n"]))
@@ -111,6 +113,17 @@ async def catch_up(run_key: str, gap: bool = False) -> int:
 
 
 # ---- handling ----------------------------------------------------------------------------------
+
+def protect_codes(event: dict) -> dict:
+    """A one-time code a caller types is tokenised before the event is stored: in a CALLER_UPDATE, or in the answer to our ONE_TIME_CODE question."""
+    if event.get("kind") == "CALLER_UPDATE" and event.get("info") == "ONE_TIME_CODE":
+        return {**event, "text": hide_codes(event.get("text", ""))}
+    if event.get("kind") == "ACTION_RESULT" and isinstance(event.get("result"), dict) and "text" in event["result"]:
+        asked = db.row("SELECT body FROM actions WHERE action_id=? ORDER BY created DESC LIMIT 1", (event.get("action_id"),))
+        if asked and db.loads(asked["body"], {}).get("info") == "ONE_TIME_CODE":
+            return {**event, "result": {**event["result"], "text": hide_codes(event["result"]["text"])}}
+    return event
+
 
 async def handle(run_key: str, n: int) -> None:
     if not db.run("UPDATE events SET status='working' WHERE run_key=? AND n=? AND status='new'", (run_key, n)):
@@ -134,6 +147,8 @@ async def handle(run_key: str, n: int) -> None:
             await on_caller_update(run_key, event)
         elif kind == "TRANSFER_SEEN":
             watch = db.row("SELECT case_id FROM actions WHERE run_key=? AND action_id=?", (run_key, event["action_id"]))
+            if not watch:      # the transfer overtook our record of the watch: fail visibly so the event is tried again
+                raise LookupError(f"no watch {event['action_id']} on record yet")
             if watch:
                 t = event["transfer"]
                 step(run_key, watch["case_id"], f"Watched account {event['account_id']} moved money",
@@ -142,6 +157,8 @@ async def handle(run_key: str, n: int) -> None:
                 await advance(run_key, watch["case_id"])
         elif kind == "FREEZE_LAPSED":
             f = db.row("SELECT * FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, event["freeze_id"]))
+            if not f:
+                raise LookupError(f"no freeze {event['freeze_id']} on record yet")
             db.run("UPDATE freezes SET status='LAPSED', updated=? WHERE run_key=? AND freeze_id=?", (event["at"], run_key, event["freeze_id"]))
             if f:
                 step(run_key, f["case_id"], f"Temporary freeze {event['freeze_id']} ended", f"{event['amount']:,} Tk on {event['account_id']} is free again",
@@ -303,7 +320,9 @@ async def _theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> s
             s.setdefault("messages", []).append(m["id"])
             s["caller_accounts"] = sorted(set(s.get("caller_accounts", [])) | set(customer.get("accounts", [])))
             second_owns = any(t["from_account"] in customer.get("accounts", []) for t in s.get("transfers", {}).values())
-            s["all_callers_own"] = bool(s.get("caller_owns")) and second_owns   # each caller keeps their own rights; texts use the least
+            callers = s.setdefault("callers", [{"customer": case["customer_id"], "owns": bool(s.get("caller_owns"))}])
+            callers.append({"customer": customer["id"], "owns": second_owns})
+            s["all_callers_own"] = all(c["owns"] for c in callers)      # one caller without the right is enough: a shared text uses the least
             if read.get("story") not in (None, "NOT_STATED") and s.get("story", "NOT_STATED") == "NOT_STATED":
                 s["story"] = read["story"]
             for ref in refs:
@@ -391,8 +410,8 @@ async def _release_intake(run_key: str, m: dict, read: dict) -> str:
 
 async def on_caller_update(run_key: str, event: dict) -> None:
     msg = db.row("SELECT case_id FROM messages WHERE run_key=? AND message_id=?", (run_key, event["message_id"]))
-    if not msg or not msg["case_id"]:
-        return
+    if not msg or not msg["case_id"]:      # the update overtook the message or its case: fail visibly so the event is tried again
+        raise LookupError(f"message {event['message_id']} has no case yet")
     async with engine.lock_for(run_key, msg["case_id"]):
         case = load_case(run_key, msg["case_id"])
         await engine.take_in_answer(case, event["info"], {**event, "status": "AVAILABLE"})

@@ -289,3 +289,52 @@ def test_signs_that_are_the_same_event_or_normal_for_an_agent_do_not_count_twice
     sim_only = Holding(account_id="Y", bank="BCB", hop=1, info={"type": "PERSONAL", "opened": "2020-01-01", "monthly": [], "sim_changed": "2026-12-30"},
                        inflows={"TX-1": 10000}, received=10000, resting=10000, arrival="2027-01-01T23:25:00+06:00")
     assert assess(sim_only, None, now)["suspicious"] == []                         # a recent SIM change alone is not a sign (City Notice 2)
+
+
+# ---- regressions for the second independent review (11:04) ------------------------------------------
+
+def test_a_police_report_without_an_amount_is_incomplete():
+    from app.core.engine import judge_file
+    state = {"transfers": {"TX-1": {"amount": 5000}}}
+    assert judge_file({"kind": "POLICE_REPORT", "transfer_refs": ["TX-1"], "amount": 0}, state)[0] == "INCOMPLETE"
+    assert judge_file({"kind": "SMS", "transfer_refs": ["TX-1"], "amount": 0}, state)[0] == "VERIFIED"
+
+
+def test_a_one_time_code_in_the_callers_text_is_tokenised_before_it_is_stored():
+    from app.core.pipeline import protect_codes
+    from app.privacy.redact import code_token, hide_codes
+    event = protect_codes({"kind": "CALLER_UPDATE", "info": "ONE_TIME_CODE", "text": "amar code 569847", "message_id": "M-1"})
+    assert "569847" not in event["text"] and code_token("569847") in event["text"]
+    assert code_token("৫৬৯৮৪৭") == code_token("569847") and "569847" not in hide_codes("code ৫৬৯৮৪৭")
+    other = {"kind": "CALLER_UPDATE", "info": "AMOUNT_AND_TIME", "text": "85000 taka, 11:10"}
+    assert protect_codes(other) == other                       # amounts in other answers are left alone
+
+
+def test_only_an_active_permanent_freeze_counts_as_saved():
+    from app.core import engine
+    from app.core.records import new_case
+    from app.store import db
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-7:1', 't', 'R-7', 1, 0) ON CONFLICT DO NOTHING")
+    case = new_case("t:R-7:1", "K-1", "THEFT", "BCB", "C-1", {}, "")
+    for fid, kind, status, amount in (("F1", "PERMANENT", "STARTING", 5000), ("F2", "PERMANENT", "ACTIVE", 3000), ("F3", "TEMPORARY", "ACTIVE", 2000),
+                                      ("F4", "PERMANENT", "RELEASED", 900), ("F5", "TEMPORARY", "LAPSED", 800)):
+        db.run("INSERT INTO freezes (run_key, freeze_id, case_id, account_id, bank, amount, kind, status) VALUES ('t:R-7:1',?,?,?,?,?,?,?)",
+               (fid, "K-1", "BC-1", "BCB", amount, kind, status))
+    permanent, held, _ = engine._totals(case)
+    assert (permanent, held) == (3000, 7000)                   # starting and temporary money is held, not saved; released and lapsed is neither
+
+
+def test_a_replayed_result_leaves_one_timeline_entry():
+    from app.core import engine
+    from app.core.records import new_case
+    from app.store import db
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-8:1', 't', 'R-8', 1, 0) ON CONFLICT DO NOTHING")
+    new_case("t:R-8:1", "K-1", "THEFT", "NEON", "C-1", {"accounts": {"NB-1": {"bank": "NEON", "lessons": [], "barred": [], "said": ""}}}, "")
+    body = {"type": "REQUEST_FREEZE", "account_id": "NB-1", "amount": 7000, "basis": "NB-M03", "evidence": ["TX-1"]}
+    db.run("INSERT INTO actions (idem, run_key, case_id, type, body, status, action_id, created) VALUES ('i8','t:R-8:1','K-1','REQUEST_FREEZE',?, 'SENT','A-8',0)", (db.dumps(body),))
+    result = {"status": "ACCEPTED", "freeze_id": "FZ-8", "kind": "PERMANENT"}
+    asyncio.run(engine.apply_result("t:R-8:1", "A-8", result))
+    db.run("UPDATE actions SET status='SENT' WHERE idem='i8'")
+    asyncio.run(engine.apply_result("t:R-8:1", "A-8", result))
+    assert db.row("SELECT COUNT(*) AS c FROM case_steps WHERE run_key='t:R-8:1' AND step LIKE '%accepted the freeze%'")["c"] == 1
+    assert db.row("SELECT COUNT(*) AS c FROM freezes WHERE run_key='t:R-8:1'")["c"] == 1
