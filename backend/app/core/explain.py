@@ -179,6 +179,60 @@ def _score(doc: dict, words: set[str]) -> int:
     return sum(4 * (w in title) + 3 * (w in topics) + 2 * (w in summary) + (w in text) for w in words)
 
 
+# Everyday words of a question in Banglish and Bangla, as the English words the documents use (for the no-model answer only).
+_ASKS = {"robibar": "sunday", "রবিবার": "sunday", "shukrobar": "friday", "শুক্রবার": "friday", "shonibar": "saturday", "শনিবার": "saturday",
+         "khola": "open hours", "খোলা": "open hours", "bondho": "closed", "বন্ধ": "closed", "shakha": "branch", "শাখা": "branch", "ব্রাঞ্চ": "branch",
+         "thikana": "address", "ঠিকানা": "address", "koyta": "hours", "kokhon": "hours",
+         "কখন": "hours", "ফি": "fee", "চার্জ": "charge", "ক্যাশব্যাক": "cashback", "অফার": "offer", "কার্ড": "card", "সীমা": "limit",
+         "ঈদ": "eid holiday", "chuti": "holiday", "ছুটি": "holiday", "shore": "moved", "সরে": "moved"}
+# What a question is about, as word stems; a document is quoted only when it is about the same things.
+_SUBJECTS = ("sunday", "friday", "saturday", "hour", "open", "clos", "branch", "mov", "address", "fee", "charg", "card", "limit", "loan", "holiday",
+             "eid", "locker", "cashback", "offer", "prize", "lottery", "bonus", "interest", "atm", "transfer", "cheque", "nominee")
+_OFFERS = {"cashback", "offer", "prize", "lottery", "bonus"}
+_NO_SUCH_OFFER = {"en": "We found no such offer in the bank's current notices. The bank never asks for your PIN or a one-time code, by phone or by message.",
+                  "bn": "ব্যাংকের বর্তমান নোটিশে এমন কোনো অফার পাওয়া যায়নি। ব্যাংক কখনো ফোনে বা মেসেজে আপনার PIN বা কোড চায় না।",
+                  "banglish": "Bank er bortoman notice e emon kono offer paoa jayni. Bank kokhono phone ba message e apnar PIN ba code chay na."}
+_FROM_NOTICE = {"en": "From the bank's notice \"{title}\": {body}", "bn": "ব্যাংকের নোটিশ \"{title}\" থেকে: {body}",
+                "banglish": "Bank er notice \"{title}\" theke: {body}"}
+_FROM_DOCUMENT = {"en": "The bank's document on this ({doc}, \"{title}\") says: {body} If this does not answer your question, please contact the bank.",
+                  "bn": "এ বিষয়ে ব্যাংকের নথি ({doc}, \"{title}\") বলছে: {body} এতে উত্তর না পেলে অনুগ্রহ করে ব্যাংকে যোগাযোগ করুন।",
+                  "banglish": "Ei bishoye bank er nothi ({doc}, \"{title}\") bolche: {body} Ete uttor na pele doya kore bank e jogajog korun."}
+_OWN_BALANCE = {"en": "Your account {account} holds {balance:,} Tk.", "bn": "আপনার অ্যাকাউন্ট {account}-এ {balance:,} টাকা আছে।",
+                "banglish": "Apnar account {account} e {balance:,} taka ache."}
+
+
+def _answer_without_model(lang: str, text: str, notices: list[dict], docs: list[dict], own_accounts: list[dict]) -> tuple[str, list[str]] | None:
+    """An answer when no model replies: the customer's own balance by code, else the bank's notice or document that fits, quoted.
+
+    Nothing is worded freely here. A notice the bank wrote wins; a document is quoted through its prepared summary and only
+    when it is about the same subjects as the question; an offer no paper of the bank knows gets a fixed warning; otherwise
+    there is no answer and the caller is told so.
+    """
+    low = text.lower()
+    if re.search(r"koto taka|balance|ব্যালেন্স|কত টাকা", low) and own_accounts:
+        line = _OWN_BALANCE.get(lang, _OWN_BALANCE["en"])
+        shown = [line.format(account=a["account_id"], balance=a["balance"]) for a in own_accounts if isinstance(a.get("balance"), int)]
+        if shown:
+            return " ".join(shown), ["Account records"]
+    words = _words([low + " " + " ".join(v for k, v in _ASKS.items() if k in low)])
+    for n in notices:
+        if sum(w in f"{n['title']} {n['body']}".lower() for w in words) >= 2:
+            return _FROM_NOTICE.get(lang, _FROM_NOTICE["en"]).format(title=n["title"], body=n["body"][:400]), ["notice"]
+    subjects = {stem for stem in _SUBJECTS if any(w.startswith(stem) for w in words)}
+    best, hits = None, 1 if len(subjects) > 1 and not subjects & _OFFERS else 0     # an offer: any paper that names it is quoted
+    for d in sorted(docs, key=lambda d: -_score(d, words)):
+        named = f"{d['title']} {' '.join(d['card'].get('topics', []))} {d['card'].get('summary', '')}".lower()
+        count = sum(stem in named for stem in subjects)
+        if count > hits and d["card"].get("summary") and not (subjects & _OFFERS and not any(o in named for o in subjects & _OFFERS)):
+            best, hits = d, count
+    if not best:
+        if subjects & _OFFERS:      # an offer the bank's own papers do not know: say so, with the one warning that is always true
+            return _NO_SUCH_OFFER.get(lang, _NO_SUCH_OFFER["en"]), []
+        return None
+    body = best["card"]["summary"] + (f" (It takes effect on {best['effective']}.)" if best.get("upcoming") else "")
+    return _FROM_DOCUMENT.get(lang, _FROM_DOCUMENT["en"]).format(doc=best["doc_id"], title=best["title"], body=body), [best["doc_id"]]
+
+
 async def answer_question(run_key: str, bank: str, text: str, read: dict, own_accounts: list[dict], city_date: str, ctx: dict) -> tuple[str, list[str]]:
     """Answer an ordinary question from the bank's notices first, then its documents. Returns (answer, documents used)."""
     lang = read.get("language", "en")
@@ -214,5 +268,8 @@ async def answer_question(run_key: str, bank: str, text: str, read: dict, own_ac
     if not made:
         fallback = {"bn": "আপনার প্রশ্নটি আমরা পেয়েছি। এই মুহূর্তে উত্তর দেওয়া যাচ্ছে না, অনুগ্রহ করে ব্যাংকের হেল্পলাইনে যোগাযোগ করুন।",
                     "banglish": "Apnar proshno peyechi. Ei muhurte uttor deya jacche na, doya kore bank er helpline e jogajog korun."}
+        found = _answer_without_model(lang, text, notices, docs, own_accounts)
+        if found:
+            return found
         return fallback.get(lang, "We received your question but cannot answer it right now. Please contact your bank's helpline."), []
     return made["answer"], ([("notice")] if notices else []) + made.get("documents_used", [])

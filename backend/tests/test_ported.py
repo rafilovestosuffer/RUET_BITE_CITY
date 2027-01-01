@@ -201,6 +201,28 @@ def test_a_scan_that_no_model_could_read_is_read_again_later_and_then_checked_ag
     assert len(calls) == 2
 
 
+def test_without_a_model_a_question_is_answered_from_the_banks_own_papers_or_not_at_all():
+    from app.core import explain
+
+    def doc(doc_id, title, topics, summary, **more):
+        return {"doc_id": doc_id, "title": title, "effective": "2026-01-01", "text": "", "card": {"topics": topics, "summary": summary}, **more}
+
+    docs = [doc("XX-N01", "Notice 1: Station Road branch is moving", ["branch relocation", "new address"], "The Station Road branch moves to 9 Lake Road.", upcoming=True, effective="2027-01-10"),
+            doc("XX-M02", "Schedule of Charges", ["fees", "cards", "transfers"], "Fees for accounts, cards and transfers."),
+            doc("XX-N03", "Branch hours for the New Year", ["branch hours", "holiday schedule"], "Branches close early on 31 December.")]
+    ask = lambda text, lang="en", notices=(), own=(): explain._answer_without_model(lang, text, list(notices), docs, list(own))  # noqa: E731
+    moved, used = ask("Station Road er branch ta ki shore gese?", "banglish")
+    assert used == ["XX-N01"] and "9 Lake Road" in moved and "2027-01-10" in moved and moved.startswith("Ei bishoye bank er nothi")
+    assert ask("What is the fee for a card?")[1] == ["XX-M02"]
+    offer, used = ask("New Year er cashback offer ta ki shotti?", "banglish")
+    assert used == [] and "emon kono offer paoa jayni" in offer and "PIN" in offer          # never the New Year branch hours
+    assert ask("amar biye kobe hobe?") is None                                             # nothing fits: no answer is invented
+    own, used = ask("amar account e koto taka ache?", "banglish", own=[{"account_id": "DW-1000", "balance": 12500}])
+    assert own == "Apnar account DW-1000 e 12,500 taka ache." and used == ["Account records"]
+    noticed, used = ask("Is the cashback offer real?", notices=[{"title": "Cashback offer", "body": "5% cashback on bill payments until 10 January."}])
+    assert used == ["notice"] and "5% cashback" in noticed                                  # the bank's own notice wins
+
+
 # ---- officer corrections by similar signs -------------------------------------------------------------
 
 def test_sign_names_do_not_depend_on_the_figures_in_the_sentence():
