@@ -25,16 +25,20 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   live or newest run; case page = outcome sentence, "Decisions, account by account", full-width money map, timeline with
   kinds to choose and other banks' steps folded, previous/next case; overviews show open cases, then "Worth a review"; case
   list without sideways scroll at 1366 px. Checked in the browser as admin, BCB and NEON on R-41 (1366x768, 1024x768) and in
-  demo mode. Not checked: the new `cases` / `current` fields of `/api/runs` on a restarted backend (the front end works without
-  them), a live run watched on the new case page from start to end, the deployed URL.
+  demo mode. New page "Messages" in both panels (11:52, D18): every message with what was understood and what became of it
+  (`/api/admin/messages`, `/api/portal/messages`, read model `views.message_rows`); on R-41 the admin sees 13, BCB 5, and an
+  officer gets 403 on the admin list. `/api/runs` now also gives `cases` (scoped to the viewer's bank) and `current`.
+  Not checked: a live run watched on the new case page from start to end, and the deployed URL.
 
 ## Not yet done / unverified
 - Deployment on Railway (Dockerfile, railway.json, docs/RUNBOOK.md are ready). Evaluator URL/key arrive by email.
 - test-3..test-8 on the latest code; a full run at 9 s per city minute; the identity-check path (written 10:02, untested).
 - Officer corrections end to end in the UI; notices used in answers (no question case seen yet in D1-D12).
 - Ordinary-question and spam paths have not been exercised by any D-case.
-- UX plan steps left (`C:\Users\Rafi\.claude\plans\we-are-really-suffering-foamy-swing.md`): a "Messages" page in both panels
-  (questions answered without a case are visible only in admin Activity) and "last city event" on the admin overview.
+- UX plan (`C:\Users\Rafi\.claude\plans\we-are-really-suffering-foamy-swing.md`): all steps done except "last city event" on the
+  admin overview, which was dropped (the line "R-x has started" under the top bar already shows that events arrive).
+- `tools/build_demo_data.py` fails since the money-breakdown change: `explain.money_breakdown` raises KeyError 'amount' on the
+  demo seed's transfers. The committed demo data (older) still works; its Messages page is empty. Fix the seed before a rebuild.
 - Seen in the panel, not looked into: some cases of R-41 show LLM cost $0.00 (K-3, K-4) although a message was read.
 
 ## In flight

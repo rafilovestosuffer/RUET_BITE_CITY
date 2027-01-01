@@ -74,3 +74,9 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   `api/admin.py`, which another session was editing). Evidence: checked in the browser at 1366x768 and 1024x768 as admin, BCB and
   NEON on run R-41 and in demo mode; commits 7238c34, cc90ded, f8e9d7d, b9c7cd0. Plan:
   `C:\Users\Rafi\.claude\plans\we-are-really-suffering-foamy-swing.md`.
+- D18 11:52 (locked) "Messages" page added to both panels; this replaces the "not done" line of D17 for that item. Why: 20 of
+  the latest 150 steps belonged to messages that never became a case (questions answered, greetings), visible only in the
+  admin Activity table, so an officer who wrote a notice could not see the answer that used it. A bank sees only messages
+  written through itself (same rule as inside a case). "Last city event" on the admin overview was dropped: the line
+  "R-x has started" already tells the operator that events arrive. Evidence: R-41 in the browser (admin 13 messages, BCB 5),
+  403 for an officer on `/api/admin/messages`, 47 unit tests pass, commit 1d2b6a4.
