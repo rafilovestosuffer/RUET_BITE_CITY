@@ -63,6 +63,32 @@ def test_a_limit_the_new_text_does_not_state_stays_as_strict_as_before():
     assert (english["freeze"]["police_report_above"], english["freeze"]["max_per_request"], english["freeze"]["several_requests_allowed"]) == (30000, 60000, True)
 
 
+def test_the_pattern_reader_agrees_with_the_reviewed_cards_on_every_document_of_the_library():
+    """Every library document through the no-model reader: a freeze rule is found exactly where the reviewed card has one
+    (never in a notice, a release rule, or the directive of a body that may not issue rules), with the same evidence, limits,
+    basis, renewal, confirmation and night hours."""
+    import json
+    from app.config import PREPARED_DIR
+
+    library = json.loads((PREPARED_DIR / "rule_cards.json").read_text(encoding="utf-8"))
+    assert len(library) > 50
+    found = 0
+    for doc_id, item in library.items():
+        reviewed, got = item["card"], rules.read_by_patterns({"id": doc_id, "title": item["meta"]["title"]}, item.get("text", ""), None)
+        has_rule = bool(reviewed["freeze"].get("applies") and reviewed["freeze"].get("needs_trace"))
+        assert (got is not None) == has_rule, doc_id
+        if not got:
+            continue
+        found += 1
+        for key in ("temporary", "needs_account_check", "needs_statement", "police_report_above", "approval_above", "max_per_request",
+                    "several_requests_allowed", "one_request_per_account_per_case", "temporary_minutes", "renewable"):
+            assert got["freeze"][key] == reviewed["freeze"][key], (doc_id, key)
+        assert got["freeze"]["basis_to_cite"] == (reviewed["freeze"]["basis_to_cite"] or doc_id), doc_id
+        assert (got["confirm"]["applies"], got["confirm"]["police_report_above"]) == (reviewed["confirm"]["applies"], reviewed["confirm"]["police_report_above"]), doc_id
+        assert [got["channel"][k] for k in ("applies", "value", "from_time", "to_time")] == [reviewed["channel"][k] for k in ("applies", "value", "from_time", "to_time")], doc_id
+    assert found >= 8
+
+
 def test_a_rule_change_without_a_model_still_gives_the_bank_a_rule_for_this_run_only():
     run_key = "t:R-70:1"
     db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen, starts_at) VALUES (?, 't', 'R-70', 1, 0, '2027-01-01T23:00:00+06:00') ON CONFLICT DO NOTHING", (run_key,))
@@ -126,6 +152,8 @@ def test_without_a_model_plain_words_still_tell_a_theft_from_a_quarrel_and_a_rel
     assert read("টাকা আটকে আছে, খুলে দিন")[0] == "RELEASE_REQUEST" and read("টাকাটা আটকান, আমি পাঠাইনি")[0] == "THEFT_REPORT"
     assert read("Shukrobar branch khola thakbe?") == ("QUESTION", "NOT_STATED")
     assert read("dhonnobad, apnader service bhalo") == ("OTHER", "NOT_STATED")
+    language = lambda text: fallback_message(text)["language"]  # noqa: E731
+    assert [language("amar taka gese, ami kisu kori nai"), language("My money was stolen, I did not send it"), language("আমার টাকা গেছে")] == ["banglish", "en", "bn"]
 
 
 # ---- officer corrections by similar signs -------------------------------------------------------------

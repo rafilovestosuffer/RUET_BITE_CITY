@@ -49,58 +49,111 @@ _BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
 _AMOUNT = r"(\d[\d,]{2,})\s*(?:tk|taka|bdt|টাকা)"
 _FREEZE_WORD = r"freez|ফ্রিজ"
 _TRACE_WORD = r"\btrace\b|ট্রেস"
-_STOP_WORD = r"suspend|no longer|discontinu|not (?:be )?(?:accepted|allowed|permitted|available)|স্থগিত|বন্ধ করা|গ্রহণ করা হবে না|করা যাবে না"
+_NO_TRACE = r"no trace|without (?:a |any )?trace|trace (?:is )?not (?:needed|required)|trace ছাড়া|trace লাগবে না"
+_STOP_WORD = (r"suspend|no longer|discontinu|not (?:be )?(?:accepted|allowed|permitted|available)|স্থগিত|বন্ধ করা হ|গ্রহণ করা হবে না"
+              r"|(?<!বেশি )ফ্রিজ করা যাবে না")
+_RELEASE_WORD = r"releas|unfreez|তুলে নেওয়া|তুলবেন|ফ্রিজ তোলা"
+_CONFIRM_WORD = r"confirm|make it permanent|স্থায়ী করতে"
+_POLICE_WORD = r"police report|gd copy|gd কপি|জিডি|পুলিশ"
+_NOT_NEEDED = r"without|ছাড়া|before the police report|don't have|do not have|থাকে না"
+_DOC_ID = r"\b([a-z]{2}-[a-z]\d{2})\b"
 
 
 def _number(match: re.Match) -> int:
     return int(match.group(1).replace(",", ""))
 
 
+def _points(text: str) -> list[tuple[str, str]]:
+    """Cut a bank document into its numbered points, each with the part it stands in: FREEZE, RELEASE, CONFIRM or OTHER.
+
+    The part comes from the section heading above a point (a circular without sections is about freezing throughout) and
+    from the point's own words: a point about releasing or confirming never sets what a freeze request needs.
+    """
+    section, points, current = "FREEZE", [], None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("|"):                     # tables of usual activity are not rules
+            continue
+        heading = line.startswith("##") or bool(re.fullmatch(r"\d+\.\s+[^.।]{3,60}", line))
+        if line.startswith("#") and not heading:                 # the document's title
+            continue
+        if heading:
+            section = ("RELEASE" if re.search(_RELEASE_WORD, line) else "FREEZE" if re.search(_FREEZE_WORD, line) else "OTHER")
+            current = None
+            continue
+        if current is None or re.match(r"\d+(?:\.\d+)*[.)]?(?:\s|$)", line):
+            current = [section, line]
+            points.append(current)
+        else:
+            current[1] += " " + line
+    return [(("RELEASE" if re.search(_RELEASE_WORD, body) and not re.search(_CONFIRM_WORD, body) and part == "FREEZE"
+              else "CONFIRM" if re.search(_CONFIRM_WORD, body) and part == "FREEZE" else part), body) for part, body in points]
+
+
 def read_by_patterns(doc: dict, text: str, previous: dict | None) -> dict | None:
     """Second reader of a replacement rule, used only when no model answers: plain patterns, English and Bangla.
 
-    It grants a freeze only where the text itself names freezing and the trace, and never where it speaks of a
-    suspension. Evidence and limits are the ones the text states. A limit the text does not state is kept as strict
-    as in the document it replaces (`previous`, that document's card): a permission is never carried over, a
-    restriction is. Returns None when the text does not plainly state a freeze rule; the document then allows nothing.
+    It grants a freeze only where the part about freezing names the trace, and never where that part speaks of a
+    suspension or of freezing without a trace. Evidence and limits are the ones that part states. A limit the text does
+    not state is kept as strict as in the document it replaces (`previous`, that document's card): a permission is never
+    carried over, a restriction is. Returns None when the text does not plainly state a freeze rule; the document then
+    allows nothing. Checked against all library documents in `tests/test_ported.py`.
     """
     t = (text or "").translate(_BN_DIGITS).replace("*", "").lower()
-    if not re.search(_FREEZE_WORD, t) or not re.search(_TRACE_WORD, t) or re.search(_STOP_WORD, t):
+    points = _points(t)
+    freeze = " ".join(body for part, body in points if part == "FREEZE")
+    if not re.search(_FREEZE_WORD, t) or not re.search(_TRACE_WORD, freeze) or re.search(_NO_TRACE, freeze) or re.search(_STOP_WORD, freeze):
         return None
     old = (previous or {}).get("freeze") or {}
     card = unread_card(doc["id"])
     f = card["freeze"]
-    f.update(applies=True, needs_trace=True, basis_to_cite=doc["id"],
-             needs_account_check=bool(re.search(r"account check|অ্যাকাউন্ট চেক|একাউন্ট চেক", t)),
-             needs_statement=bool(re.search(r"statement|বক্তব্য|বিবৃতি", t)))
-    if re.search(r"police report|gd copy|gd কপি|জিডি|পুলিশ", t):
-        above = re.search(r"(?:above|over|more than|exceed\w*)\s+" + _AMOUNT, t) or re.search(_AMOUNT + r"\s*(?:-?র|এর)?\s*(?:বেশি|অধিক)", t)
-        f["police_report_above"] = _number(above) if above else 0
-    limit = re.search(r"(?:up to(?: and including)?|at most|maximum(?: of)?|no more than|সর্বোচ্চ)\s+" + _AMOUNT, t)
-    if limit and re.search(r"approval|অনুমোদন", t):
-        f["approval_above"] = _number(limit)
-    elif limit:
-        f["max_per_request"] = _number(limit)
-        f["several_requests_allowed"] = bool(re.search(r"separate request|several request|আলাদা অনুরোধ|একাধিক অনুরোধ", t))
-    minutes = re.search(r"(\d{1,3})\s*(?:minutes|মিনিট)", t)
-    if minutes and re.search(r"temporary|অস্থায়ী|সাময়িক", t):
-        f.update(temporary=True, temporary_minutes=int(minutes.group(1)), renewable=bool(re.search(r"renew|নবায়ন", t)))
+    cited = re.search(r"(?:cite|basis|ভিত্তি)[^.।]{0,60}?" + _DOC_ID, t) or re.search(_DOC_ID + r"[^.।]{0,40}(?:as the basis|উল্লেখ)", t)
+    basis = cited.group(1).upper() if cited else doc["id"]
+    f.update(applies=True, needs_trace=True, basis_to_cite=basis,
+             needs_account_check=bool(re.search(r"account check|অ্যাকাউন্ট চেক|একাউন্ট চেক", freeze)),
+             needs_statement=bool(re.search(r"statement|বক্তব্য|বিবৃতি", freeze)))
+    above = r"(?:above|over|more than|exceed\w*)\s+" + _AMOUNT, _AMOUNT + r"\s*(?:-?র|এর)?\s*(?:বেশি|অধিক)"
+    for part, body in points:
+        if part not in ("FREEZE", "CONFIRM") or not re.search(_POLICE_WORD, body) or re.search(_NOT_NEEDED, body):
+            continue
+        limit = re.search(above[0], body) or re.search(above[1], body)
+        target = f if part == "FREEZE" else card["confirm"]
+        target["police_report_above"] = _number(limit) if limit else 0
+    for part, body in points:
+        limit = re.search(r"(?:up to(?: and including)?|at most|maximum(?: of)?|no more than|সর্বোচ্চ)\s+" + _AMOUNT, body)
+        if part != "FREEZE" or not limit or re.search(r"enough|যথেষ্ট", body):
+            continue
+        if re.search(r"approval|অনুমোদন", body):
+            f["approval_above"] = _number(limit)
+        else:
+            f["max_per_request"] = _number(limit)
+    f["several_requests_allowed"] = bool(re.search(r"separate requests?|several requests?|আলাদা(?: আলাদা)? অনুরোধ|একাধিক অনুরোধ", freeze))
+    minutes = re.search(r"(\d{1,3})\s*(?:minutes|মিনিট)", freeze)
+    if minutes and re.search(r"temporar|অস্থায়ী|সাময়িক", freeze):
+        renew = re.search(r"renew|মেয়াদ বাড়|নবায়ন", freeze) and not re.search(r"cannot be renewed|not be renewed|নবায়ন করা যাবে না", freeze)
+        f.update(temporary=True, temporary_minutes=int(minutes.group(1)), renewable=bool(renew))
     kept = []
     for key in ("police_report_above", "approval_above", "max_per_request"):   # not stated here: stay as strict as before
         if f[key] < 0 and old.get(key, -1) >= 0 and not (key == "max_per_request" and old[key] == 0):
             f[key] = old[key]
             kept.append(key.replace("_", " "))
-    f["one_request_per_account_per_case"] = bool(old.get("one_request_per_account_per_case")) or bool(re.search(r"one request per account|একটি অনুরোধ", t))
+    f["one_request_per_account_per_case"] = (bool(old.get("one_request_per_account_per_case"))
+                                             or bool(re.search(r"one (?:freeze )?request per account|do not split|একটি অনুরোধ", freeze)))
     if old.get("temporary") and not f["temporary"]:
         f.update(temporary=True, temporary_minutes=old.get("temporary_minutes", -1))
         kept.append("temporary")
-    if f["temporary"] and re.search(r"confirm|নিশ্চিত", t):
-        card["confirm"] = {"applies": True, "police_report_above": f["police_report_above"], "basis_to_cite": doc["id"]}
+    if f["temporary"] and any(part == "CONFIRM" for part, _ in points):
+        card["confirm"].update(applies=True, basis_to_cite=basis)
+    else:
+        card["confirm"]["police_report_above"] = -1
     hours = re.findall(r"\b(\d{1,2}:\d{2})\b", t)
-    if re.search(r"night|রাত্রিকালীন|নাইট", t) and len(hours) >= 2:
-        card["channel"] = {"applies": True, "value": "NIGHT", "from_time": hours[0].zfill(5), "to_time": hours[1].zfill(5)}
+    if re.search(r"night|রাতের ডেস্ক|নাইট", t) and len(hours) >= 2:
+        start_hour, start_minute = hours[0].split(":")
+        if 6 <= int(start_hour) < 12:       # "11:30 at night" on a 12-hour clock: a night desk never opens in the morning
+            start_hour = str(int(start_hour) + 12)
+        card["channel"] = {"applies": True, "value": "NIGHT", "from_time": f"{start_hour}:{start_minute}".zfill(5), "to_time": hours[1].zfill(5)}
     title = f"{doc.get('title', '')} {t[:200]}".lower()
-    card["doc_type"] = ("CIRCULAR" if re.search(r"circular|সার্কুলার", title) else "MANUAL" if re.search(r"manual|ম্যানুয়াল", title)
+    card["doc_type"] = ("CIRCULAR" if re.search(r"circular|সার্কুলার", title) else "MANUAL" if re.search(r"manual|ম্যানুয়াল|handbook|হ্যান্ডবুক|guide", title)
                         else (previous or {}).get("doc_type") or "CIRCULAR")
     needs = ["trace"] + ["account check"] * f["needs_account_check"] + ["caller's statement"] * f["needs_statement"]
     card.pop("unread")
