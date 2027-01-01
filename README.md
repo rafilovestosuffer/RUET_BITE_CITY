@@ -44,6 +44,14 @@ payment note can never become an instruction.
 | Officer corrections | Case page (as an officer) -> "Mark this decision wrong" on a decision step. A later case at that bank with the same pattern shows "Officer correction #n applied" in its timeline (`core/engine._decide_and_freeze`) |
 | Private logs | Phone numbers are dropped or masked before anything is stored, logged or sent to a model (`privacy/redact.py`). Search the database and the logs for any phone number: none |
 
+## When things go wrong
+
+A repeated event, a missed event, a bank that is down, a result that never arrives, a failed handler, a slow model and a
+restart in the middle of a run are all absorbed, and each one is recorded together with what the service did about it
+(admin panel: Overview, "When things went wrong"; Activity and failures, tab Failures). Try it: admin panel ->
+City connection -> **Start a 30 second outage** or **Restart backend**. The table of failures and the code behind each
+row is in [docs/PRESENTATION.md](docs/PRESENTATION.md); the drills are in [docs/RUNBOOK.md](docs/RUNBOOK.md).
+
 ## Run, restart, deploy
 
 See [docs/RUNBOOK.md](docs/RUNBOOK.md). Settings are listed in `.env.example`.

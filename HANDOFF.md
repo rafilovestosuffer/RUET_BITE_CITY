@@ -14,6 +14,13 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
 - test-1, test-2: all four cases closed correctly.
 - Restart in the middle of a run: events caught up from the inbox, no duplicate action (after the fix of 09:48).
 - 6 unit tests pass (`backend/tests/test_core.py`). Both panels work on Postgres; officer scoping checked in the browser.
+- Fault tolerance (second session, 11:02-11:18; 24 unit tests pass, 6 of them in `backend/tests/test_resilience.py`):
+  `core/outbox.py` re-sends unsent actions under their key and reads overdue results; every failed event is retried; one
+  lock per run for "same theft or new case"; model time budget and circuit breaker; every failure row has a `handled`
+  text, shown in the admin panel (Overview "When things went wrong", Failures column "What the service did").
+  Evidence: drill R-41 (test-8 at 3 s, `tools/drill.py`): duplicate event ignored, DOEL off for 30 s, REQUEST_FREEZE 35,000 on
+  DW-0090 delivered on attempt 3, all 8 cases closed with the outcomes of R-30. Restart at 11:07 in the middle of R-39 and
+  R-40: both recovered (rows "backend restarted in the middle of a run" in the `failures` table).
 
 ## Not yet done / unverified
 - Deployment on Railway (Dockerfile, railway.json, docs/RUNBOOK.md are ready). Evaluator URL/key arrive by email.
@@ -29,6 +36,11 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
 - Railway: project from the GitHub repo + PostgreSQL + variables (see docs/RUNBOOK.md); send the domain.
 - OpenRouter key had about 3.3 USD left at 09:18: top up before the evaluation.
 - Logins for the submission form are in `data/logins.txt` (not committed); set the same values as Railway variables.
+- The deployed domain (Rafi said at 11:05 it is deployed; the domain is not in the repo). Railway redeploys on every push to
+  main (GitHub shows one deployment per commit): the last push must be before 15:55, and nothing may be pushed after 16:00,
+  or the deployed version changes against the rules. Set the restart policy to "Always" if the plan offers it.
+- Decide whether the login page keeps "Look around with demo data" (the statement asks for real data from our own records).
+- Names in the owner column of `docs/PRESENTATION.md`; two timed rehearsals of the 4 minutes in the break.
 
 ## Log
 - 09:36 skeleton + engine, D1 passes. 09:45 Postgres, panels API. 09:50 front end. 09:57 review fixes, sibling transfers.
@@ -36,3 +48,7 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
 - 10:58 independent review handled: see docs/VERIFICATION.md (22 findings, status each). 14 unit tests pass. test-7/test-8 re-run
   clean after the fixes (R-35, R-34). Teammate smasim825's front end merged (commit d50cd19) and is now the only front end.
   Still open: deployment (teammate), Evaluator, per-run rate limiter, identity-check path unseen in a live run.
+- 11:18 second session (plan `C:\Users\Rafi\.claude\plans\we-really-have-outperformed-abstract-flute.md`): fault tolerance
+  and visible proof as above (commits cba77ad, 375cf8e and the run-end fix), outage drill in the admin panel (City
+  connection), `docs/PRESENTATION.md` rebuilt on the five presentation marking lines, DECISIONS R1-R6, DECISION_LOG D14-D15.
+  Not done: any check on the deployed service; a drill run at 9 s per city minute (in flight at 11:18, test-7).
