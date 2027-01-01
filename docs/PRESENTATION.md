@@ -103,6 +103,11 @@ enforced in the server's read model.
 - LLM cost 0.001-0.003 USD per case; 3 calls for a simple theft.
 - A search of every stored text value and the log for phone numbers: 0 (`tools/check_private_logs.py`).
 - A restart in the middle of two live runs (11:07): 4 events fetched from the inbox, 4 re-sent copies ignored, both runs went on.
+- Rehearsal at judging speed (R-42, test-7 at 9 s per city minute, `tools/drill.py`): one event sent twice and ignored, a
+  restart in the middle (resumed in 0.5 s), all 5 cases closed with the same outcomes as the undisturbed run.
+- Bank outage drill (R-41, test-8): Doel Wallet unreachable for 30 s; the freeze of 35,000 Tk was delivered on the third
+  attempt under the same key; all 8 cases closed with the same outcomes as the undisturbed run.
+- A notice added in the BCB portal ("Sunday 10 AM to 4 PM") was used in the very next answer, in the caller's Banglish (R-42).
 
 ## What we say before a judge finds it
 

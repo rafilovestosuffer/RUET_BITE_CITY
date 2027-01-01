@@ -210,3 +210,40 @@ def test_after_three_calls_without_an_answer_the_model_is_skipped_for_a_while():
     assert answers == [None] * 5                 # every caller falls back to the keyword reader
     assert Dead.posts == 6 and opened            # three calls tried both models; the next two did not wait at all
     assert db.row("SELECT handled FROM failures WHERE run_key='t:R-55:1' AND what='no model answered'")["handled"].startswith("keyword reader")
+
+
+def test_with_no_model_a_theft_report_is_still_read_opened_and_its_answer_taken_in():
+    """The model outage drill: the keyword reader must give the pipeline everything it needs, and the record says so."""
+    run_key = "t:R-56:1"
+    _run(run_key)
+
+    class City:
+        async def open_case(self, run_id, message_ids):
+            return "K-1"
+
+    async def no_advance(*args, **kwargs):
+        return None
+
+    message = {"run_id": "R-56", "id": "MSG-56", "bank": "NEON", "text": "amar account theke 20000 taka churi hoise, TX-5600001 dekhen",
+               "transfer_ref": None, "attachments": [], "at": START, "customer": {"id": "C-56", "name": "Test Caller", "accounts": ["NB-56"]}}
+
+    async def play():
+        await pipeline.on_message(run_key, message)
+        case = pipeline.load_case(run_key, "K-1")
+        await engine.take_in_answer(case, "HOW_IT_HAPPENED", {"status": "AVAILABLE", "evidence_id": "ST-56", "text": "ami kono taka pathai nai, keu niye gese"})
+        return case
+
+    real_city, real_advance = pipeline.city, pipeline.advance
+    pipeline.city, pipeline.advance = City(), no_advance
+    gateway.skip_for(30)
+    try:
+        case = asyncio.run(play())
+    finally:
+        pipeline.city, pipeline.advance, gateway._skip_until = real_city, real_advance, 0.0
+    stored = db.row("SELECT handled, case_id, understanding FROM messages WHERE run_key=? AND message_id='MSG-56'", (run_key,))
+    assert (stored["handled"], stored["case_id"]) == ("case", "K-1")
+    read = db.loads(stored["understanding"], {})
+    assert read["intent"] == "THEFT_REPORT" and read["transfer_refs"] == ["TX-5600001"] and read["by"] == "rules"
+    step = db.row("SELECT unsure FROM case_steps WHERE run_key=? AND message_id='MSG-56' AND step='Read the message'", (run_key,))
+    assert "keyword rules" in step["unsure"]                       # honesty: the record says no model read it
+    assert [s["id"] for s in case["state"]["statements"]] == ["ST-56"]
