@@ -7,24 +7,44 @@ from ..store import db
 _clock: dict[str, tuple[datetime, float]] = {}
 
 
-def note_city_time(run_key: str, at: str) -> None:
+def _spm(run_key: str) -> float:
+    return (db.row("SELECT spm FROM runs WHERE run_key=?", (run_key,)) or {}).get("spm") or 9
+
+
+def note_city_time(run_key: str, at: str, exact: bool = False) -> None:
+    """Remember a reading of the city clock.
+
+    An event's time can only move our clock forward. An event that is re-sent, or fetched from the inbox after a
+    restart, carries the time it happened, which can be minutes old; letting it set the clock would move it back and
+    make the closing sweep late. `exact` is for the city's own answer to "what time is it" (GET /runs/{run}).
+    """
     try:
-        _clock[run_key] = (datetime.fromisoformat(at), time.time())
-    except ValueError:
-        pass
+        seen = datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return
+    now, held = time.time(), _clock.get(run_key)
+    if held and not exact and seen <= held[0] + timedelta(seconds=(now - held[1]) * 60 / _spm(run_key)):
+        return
+    _clock[run_key] = (seen, now)
 
 
 def city_now(run_key: str) -> str:
-    """Our best estimate of the city clock: the last event's time plus real time since, at the run's speed."""
+    """Our best estimate of the city clock: the latest reading plus real time since, at the run's speed."""
     run = db.row("SELECT spm, starts_at FROM runs WHERE run_key=?", (run_key,)) or {}
+    spm, now = run.get("spm") or 9, time.time()
     seen = _clock.get(run_key)
-    if not seen:
-        last = db.row("SELECT at, received FROM events WHERE run_key=? ORDER BY n DESC LIMIT 1", (run_key,))
-        if not last:
+    if not seen:      # after a start: the stored event that puts the clock furthest ahead is the one that arrived on time
+        readings = []
+        for e in db.rows("SELECT at, received FROM events WHERE run_key=? ORDER BY n DESC LIMIT 40", (run_key,)):
+            try:
+                if e["at"] and (e["received"] or 0) > 1e9:
+                    readings.append(datetime.fromisoformat(e["at"]) + timedelta(seconds=(now - e["received"]) * 60 / spm))
+            except ValueError:
+                continue
+        if not readings:
             return run.get("starts_at") or datetime.now().astimezone().isoformat(timespec="seconds")
-        seen = (datetime.fromisoformat(last["at"]), last["received"])
-    spm = run.get("spm") or 9
-    return (seen[0] + timedelta(seconds=(time.time() - seen[1]) * 60 / spm)).isoformat(timespec="seconds")
+        seen = _clock[run_key] = (max(readings), now)
+    return (seen[0] + timedelta(seconds=(now - seen[1]) * 60 / spm)).isoformat(timespec="seconds")
 
 
 def step(run_key: str, case_id: str | None, what: str, result: str = "", *, reasons: list | None = None,

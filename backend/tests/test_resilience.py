@@ -268,3 +268,61 @@ def test_two_runs_at_once_each_get_their_own_request_rate():
     busy, other = asyncio.run(play())
     assert busy >= 4 / MAX_PER_SECOND - 0.05      # the busy run is held to its rate
     assert other < 0.05                           # the other run does not wait for it
+
+
+def test_an_old_event_never_moves_the_city_clock_back():
+    """A re-sent or late-fetched event carries an old time; it must not delay the closing sweep."""
+    from datetime import datetime
+
+    from app.core import records
+
+    run_key = "t:R-57:1"
+    _run(run_key)
+    minutes = lambda: (datetime.fromisoformat(records.city_now(run_key)) - datetime.fromisoformat(START)).total_seconds() / 60  # noqa: E731
+    records.note_city_time(run_key, "2027-01-01T23:50:00+06:00")
+    assert 49.9 <= minutes() <= 50.5
+    records.note_city_time(run_key, "2027-01-01T23:20:00+06:00")          # an event that happened half an hour earlier
+    assert 49.9 <= minutes() <= 50.5                                       # the clock stays where it was
+    records.note_city_time(run_key, "2027-01-01T23:52:00+06:00")          # a newer one moves it on
+    assert 51.9 <= minutes() <= 52.5
+    records.note_city_time(run_key, "2027-01-01T23:45:00+06:00", exact=True)   # the city's own answer always counts
+    assert 44.9 <= minutes() <= 45.5
+    records._clock.pop(run_key, None)
+
+
+def test_a_request_of_a_case_that_is_already_closed_is_withdrawn_not_sent():
+    run_key = "t:R-58:1"
+    _run(run_key)
+    new_case(run_key, "K-1", "THEFT", "DOEL", "C-1", {}, "")
+    db.run("UPDATE cases SET status='CLOSED', outcome='REJECTED' WHERE run_key=? AND case_id='K-1'", (run_key,))
+    for idem, kind, key in (("key-58a", "REQUEST_FREEZE", "freeze:DW-1:0"), ("key-58b", "RELEASE_FREEZE", "undo:FZ-9")):
+        db.run("INSERT INTO actions (idem, run_key, case_id, type, body, purpose, status, created) VALUES (?,?,?,?,?,?,?,?)",
+               (idem, run_key, "K-1", kind, db.dumps({"type": kind, "account_id": "DW-1", "amount": 100, "_key": key}), "test", "RETRY", 0))
+    bank = Bank(down=0)
+    real, outbox.city = outbox.city, bank
+    try:
+        delivered = asyncio.run(outbox.deliver(run_key))
+    finally:
+        outbox.city = real
+    assert delivered == ["K-1"] and [idem for idem, _ in bank.calls] == ["key-58b"]     # only the lifting of our own freeze goes out
+    row = db.row("SELECT status, error FROM actions WHERE idem='key-58a'")
+    assert (row["status"], row["error"]) == ("FAILED", "WITHDRAWN")
+
+
+def test_drills_run_on_a_local_test_runner_and_need_a_switch_anywhere_else():
+    from app.city import client
+
+    real = client.city_settings
+    try:
+        client.city_settings = lambda: ("http://localhost:12027", "k")
+        assert client.city_is_local() and client.drills_allowed()
+        client.city_settings = lambda: ("https://evaluator.example.org", "k")
+        db.set_setting("drills_on_this_city", "")
+        assert not client.city_is_local() and not client.drills_allowed()
+        db.set_setting("drills_on_this_city", client.city_tag())           # allowed on purpose, for this city only
+        assert client.drills_allowed()
+        client.city_settings = lambda: ("https://another-city.example.org", "k")
+        assert not client.drills_allowed()                                 # a new connection starts forbidden again
+    finally:
+        client.city_settings = real
+        db.set_setting("drills_on_this_city", "")

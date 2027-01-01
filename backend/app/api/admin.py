@@ -1,6 +1,7 @@
 """Admin panel API, for the company that runs the service."""
 import asyncio
 import os
+import statistics
 import time
 from datetime import datetime
 
@@ -8,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import admin_only, check_password, current_user, hash_password, make_token, officer_only
-from ..city.client import CityError, city, city_settings, city_tag, start_drill
+from ..city.client import CityError, city, city_is_local, city_settings, city_tag, drills_allowed, start_drill
 from ..config import BANKS
 from ..core.engine import minutes_left
 from ..core.records import city_now, failure
@@ -146,7 +147,7 @@ def resilience(where: str, args: tuple) -> dict:
     waits = sorted((datetime.fromisoformat(asked[k]) - datetime.fromisoformat(told[k])).total_seconds() / 60 for k in asked if told.get(k))
     return {"groups": groups, "total": sum(counts.values()), "starts": int(db.get_setting("boots", "0") or 0),
             "started_at": float(db.get_setting("started_at", "0") or 0),
-            "freeze_wait": {"cases": len(waits), "median_minutes": round(waits[len(waits) // 2], 1) if waits else None}}
+            "freeze_wait": {"cases": len(waits), "median_minutes": round(statistics.median(waits), 1) if waits else None}}
 
 
 @router.get("/admin/users")
@@ -216,7 +217,7 @@ def costs(run: str | None = None, _: dict = Depends(admin_only)) -> dict:
 @router.get("/admin/city")
 def get_city(_: dict = Depends(admin_only)) -> dict:
     url, key = city_settings()
-    return {"url": url, "key_set": bool(key), "key_hint": ""}
+    return {"url": url, "key_set": bool(key), "key_hint": "", "local": city_is_local(), "drills_allowed": drills_allowed()}
 
 
 @router.post("/admin/city")
@@ -265,6 +266,24 @@ async def ready(_: dict = Depends(admin_only)) -> dict:
     return {"ok": all(c["ok"] for c in checks), "checks": checks}
 
 
+class DrillSwitch(BaseModel):
+    on: bool
+
+
+def _drills_only_where_allowed() -> None:
+    if not drills_allowed():
+        raise HTTPException(409, "Drills are switched off for this city connection. They run freely on a local Test Runner; "
+                                 "on any other city (the Evaluator) an admin must switch them on first.")
+
+
+@router.post("/admin/drill/allow")
+def allow_drills(body: DrillSwitch, _: dict = Depends(admin_only)) -> dict:
+    """Allow or forbid drills on the city that is connected now. The choice is tied to that connection:
+    switching to another city (the Evaluator) forbids them again until they are allowed there on purpose."""
+    db.set_setting("drills_on_this_city", city_tag() if body.on else "")
+    return {"ok": True, "drills_allowed": drills_allowed()}
+
+
 class Drill(BaseModel):
     bank: str
     seconds: int = 30
@@ -279,6 +298,7 @@ def outage_drill(body: Drill, _: dict = Depends(admin_only)) -> dict:
     """
     if body.bank not in BANKS:
         raise HTTPException(400, "Choose one of the five banks.")
+    _drills_only_where_allowed()
     seconds = start_drill(body.bank, body.seconds)
     failure(None, None, body.bank, "outage drill started", f"requests to {BANKS[body.bank]} fail for {int(seconds)} s, switched on from the admin panel",
             handled="each request is kept and sent again under its key; it is delivered once when the drill ends")
@@ -292,6 +312,7 @@ class ModelDrill(BaseModel):
 @router.post("/admin/drill/model")
 def model_drill(body: ModelDrill, _: dict = Depends(admin_only)) -> dict:
     """Behave for a short while as if no model answered: messages are read by keyword rules, texts come from templates."""
+    _drills_only_where_allowed()
     seconds = gateway.skip_for(body.seconds)
     failure(None, None, None, "model outage drill started", f"no model is called for {int(seconds)} s, switched on from the admin panel",
             handled="messages are read by keyword rules and closing texts come from fixed templates; the steps say so")

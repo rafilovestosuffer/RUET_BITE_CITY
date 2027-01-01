@@ -2,7 +2,7 @@
 
 Findings of the independent review of 2027-01-01 10:40, each checked against the code as it then was.
 Status words: VERIFIED_FIXED (reproduced, fixed, test or run evidence), PARTIAL, UNVERIFIED, NOT_DONE.
-Tests are in `backend/tests/test_core.py` (14 pass). Runs are on the local Test Runner.
+Tests are in `backend/tests/` (46 pass at 11:43: `test_core.py`, `test_ported.py`, `test_resilience.py`). Runs are on the local Test Runner.
 
 | # | Finding | Rubric | Confirmed? | Fix | Evidence | Status |
 |---|---|---|---|---|---|---|
@@ -33,3 +33,35 @@ Also verified today: D1-D12 and test-1..test-8 on the Test Runner; test-7 and te
 again after these fixes at 3 s (R-35, R-34): 21 messages, 13 cases, all closed.
 
 Not verified anywhere yet: the deployed service, the Evaluator, a restart on the real host, the identity-check path in a live run.
+
+## Second and third reviews (11:00-11:45)
+
+Status words as above. "Reported" means the session that made the fix reported it and the whole test suite passes with it;
+it was not reproduced a second time by the session that keeps this record.
+
+| # | Finding | Rubric | Fix | Evidence | Status |
+|---|---|---|---|---|---|
+| 23 | A freeze or confirm request that failed while a bank was down was never sent again (`_covered` counted it as pending); the first retry code ran inside the housekeeper's loop and gave up after 8 tries | Backend | `core/outbox.deliver`: its own task, the stored body under the stored key, pauses of 1, 2, 3 city minutes, no give-up before the last sweep | `test_a_down_bank_gets_the_stored_request_again...`; drill R-41: REQUEST_FREEZE 35,000 on DW-0090 delivered on attempt 3 | VERIFIED_FIXED |
+| 24 | A gateway's 502 was treated as final; a failed attempt wrote a step every time | Backend | `engine.issue` decides by status (0, 429, 5xx are worth another attempt); step and failure row on the first failure only | build session, commits b62dcb1, c91c7a4 | Reported |
+| 25 | A result whose event was never applied left the action SENT until the last sweep | Backend | `core/outbox.reconcile` reads the action from the city: 2 city minutes late (1 inside the last 9), once a city minute | `test_a_result_that_never_arrived...`; seen live in R-40 (ASK_CALLER A-4) | VERIFIED_FIXED |
+| 26 | Only four kinds of failed events were retried; a failed MESSAGE or BANK_JOINED was dropped | Backend | Every kind, five tries with pauses of 1, 2, 5, 15, 30 s, also while banks are joining | `test_a_failed_event_of_any_kind...` | VERIFIED_FIXED |
+| 27 | Two messages about one theft in the same second could open two cases | Backend | One lock per run around "same matter or a new case" | `test_two_people_writing_about_the_same_theft...` | VERIFIED_FIXED (the lock still covers attachment reading and the first step: narrowing it is open, build session) |
+| 28 | An older event moved the city clock back (2 minutes left became 31) | Backend | `records.note_city_time` only moves forward; the city's own clock is read once a city minute and after a start (`pipeline._sync_clock`) | `test_an_old_event_never_moves_the_city_clock_back` | VERIFIED_FIXED (the clock read from the city has not been watched in a live run yet) |
+| 29 | Outage drill matched a freeze id without its run; drill possible against the Evaluator | Backend | Freeze looked up inside the run; drills refused on any city that is not a local Test Runner unless an admin allows them for that connection | `test_drills_run_on_a_local_test_runner...` | VERIFIED_FIXED (run scoping by code reading only) |
+| 30 | A queued freeze request was still delivered after the case was closed or found to be no theft | Fraud | `outbox` withdraws requests of closed cases, except lifting our own freeze and confirming one under review | `test_a_request_of_a_case_that_is_already_closed...` | VERIFIED_FIXED |
+| 31 | A model call started in good time could run into the closing sweep | Backend | The call's time budget is cut to the real seconds left before the 1.5-minute mark; under 2 s the model is skipped (`llm/gateway._room`) | code | VERIFIED_FIXED (no dedicated test) |
+| 32 | Median time to the first freeze request took the upper middle of an even sample | Product | `statistics.median` | code | VERIFIED_FIXED |
+| 33 | A run that ended while a step was still working on a case showed the case as open for ever (R-32 K-5) | Backend | The run-end handler takes the case lock | code | VERIFIED_FIXED (no dedicated test) |
+| 34 | The engine never reversed its own freeze | Fraud | `engine.advance_theft` and `_undo_freezes`: when every story the caller told is a goods quarrel or a mistake (twice, if an account is suspect), our freeze is lifted under key `undo:<freeze>`, both reasonings stay on record, the case closes REJECTED; if the bank keeps the freeze the closing text says it is still in place | build session, commits 4e5becf, ed9d95f | Reported |
+| 35 | Decisions did not say how sure | Fraud | First reason of every decision step: "How sure: high / medium / low (rule)" | seen in the record of R-38 (D6) | VERIFIED_FIXED |
+| 36 | Transfers named only in a file or an answer were treated like reported transfers | Fraud | Reported transfers and leads are separate (`engine._weigh_leads`): a lead joins only if it left the caller's own account within the hour of the reported transfer | build session, commit ceddf05 | Reported |
+| 37 | A file's amount was compared loosely | Fraud | `engine.judge_file`: the amount must equal that of exactly the transfers the file names; a report counts for an account only if it covers a transfer whose money reached it | build session | Reported |
+| 38 | A changed rule that no model could read kept the old permission | Fraud | `rules.unread_card` allows nothing; the withdrawn document is out at once; the new one is read again at 10, 30 and 60 s | build session, commit ed9d95f | Reported |
+| 39 | Overlapping money figures in closing texts and the case page | Product | One non-overlapping breakdown (`explain.money_breakdown`): frozen, temporary, starting, under review, cash, honest, watched, unknown | build session | Reported |
+| 40 | Interrupted intake could leave a message without its case | Backend | `pipeline._open_city_case` adopts the case the city names; a failed add in release intake raises, so the event retry takes it | build session | Reported |
+| 41 | Portal documents ignored a rule change of the run | Product | `/api/portal/documents?run=` shows documents as they stand in that run | build session | Reported |
+| 42 | Phone numbers in a file's text could reach the model; one-time codes | Privacy | Masking before a file's text goes to the model; codes tokenised on every path | build session; `tools/check_private_logs.py`: 0 in 30,771 values at 11:35 | Reported |
+
+Drills run on the local Test Runner: R-41 (test-8 at 3 s: duplicate event, Doel Wallet off for 30 s) and R-42 (test-7 at 9 s:
+duplicate event, restart in the middle): same outcomes as the undisturbed runs R-30 and R-29.
+

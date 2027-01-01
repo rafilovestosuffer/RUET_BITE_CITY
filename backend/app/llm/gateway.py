@@ -10,11 +10,13 @@ import hashlib
 import json
 import logging
 import time
+from datetime import datetime
 from typing import Any
 
 import httpx
 
 from ..config import LLM_FALLBACK, LLM_PRIMARY, OPENROUTER_API_KEY
+from ..core.records import city_now
 from ..store import db
 
 log = logging.getLogger("llm")
@@ -39,6 +41,24 @@ def skip_for(seconds: float) -> float:
     seconds = min(max(float(seconds), 5.0), 120.0)
     _skip_until = time.time() + seconds
     return seconds
+
+
+LAST_CALL_MINUTES = 1.5     # the run's last closing sweep (core/pipeline.housekeeping)
+
+
+def _room(ctx: dict) -> float | None:
+    """Real seconds left before the run's last closing sweep; None outside a running run.
+
+    A call that started in good time must still not run into that sweep, so its budget is cut to the room that is left.
+    """
+    run = db.row("SELECT ends_at, spm, status FROM runs WHERE run_key=?", (ctx.get("run_key"),)) if ctx.get("run_key") else None
+    if not run or run["status"] != "RUNNING" or not run["ends_at"]:
+        return None
+    try:
+        left = (datetime.fromisoformat(run["ends_at"]) - datetime.fromisoformat(city_now(ctx["run_key"]))).total_seconds() / 60
+    except ValueError:
+        return None
+    return (left - LAST_CALL_MINUTES) * (run["spm"] or 9)
 
 
 def _note(answered: bool, purpose: str, ctx: dict) -> None:
@@ -84,9 +104,13 @@ async def ask_json(purpose: str, system: str, user: str | list, schema: dict, *,
     key = hashlib.sha256(json.dumps([purpose, system, user, model], sort_keys=True, default=str).encode()).hexdigest()
     if key in _cache:
         return _cache[key]
-    if breaker_open():       # the provider is not answering: do not make this caller wait for it too
+    room = _room(ctx)
+    if breaker_open() or (room is not None and room < 2.0):
+        # the provider is not answering, or the run's last sweep is seconds away: the caller uses rules and fixed texts
         _record(purpose, "skipped", {}, 0, False, ctx)
         return None
+    if room is not None:
+        budget = (max(1.0, min(budget[0], room * 0.6)), max(1.0, min(budget[1], room * 0.4)))
     body = {
         "models": [model or LLM_PRIMARY, LLM_FALLBACK] if (model or LLM_PRIMARY) != LLM_FALLBACK else [LLM_FALLBACK],
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],

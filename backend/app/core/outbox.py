@@ -26,6 +26,8 @@ log = logging.getLogger("outbox")
 OVER = ("CASE_CLOSED", "RUN_FINISHED", "RUN_NOT_FOUND")   # nothing can be delivered after these
 GRACE_MINUTES = 2          # how long a result may be late (city minutes) before we go and read it,
 GRACE_SECONDS = 20         # and never sooner than this in real time: on a fast test clock its event is still on its way
+CLOSING_MINUTES = 9        # inside the closing sweep a late result is read after 1 city minute (10 s): there is no time to wait
+KEPT_AFTER_CLOSE = ("undo:", "confirm:")   # keys of actions a closed case still needs: lifting its own freeze, confirming one under review
 FIRST = {"REQUEST_FREEZE": 0, "CONFIRM_FREEZE": 0, "RELEASE_FREEZE": 1, "ESCALATE": 1, "WATCH_ACCOUNT": 3}
 _running: set[str] = set()
 _not_before: dict[str, float] = {}   # action key -> real time of its next attempt
@@ -78,8 +80,15 @@ async def _attempt(run_key: str, case_id: str, idem: str, last_call: bool) -> bo
         row = db.row("SELECT * FROM actions WHERE idem=?", (idem,))
         if not row or row["status"] not in ("RETRY", "PLANNED"):
             return False
-        body = {k: v for k, v in db.loads(row["body"], {}).items() if k != "_key"}
+        stored = db.loads(row["body"], {})
+        body = {k: v for k, v in stored.items() if k != "_key"}
         bank, what, failed = _bank(body), _what(row, body), row["tries"] or 0
+        case = db.row("SELECT status FROM cases WHERE run_key=? AND case_id=?", (run_key, case_id))
+        if case and case["status"] != "OPEN" and not str(stored.get("_key") or "").startswith(KEPT_AFTER_CLOSE):
+            # the case was decided without this request (closed, or found to be no theft): it must not go out afterwards
+            db.run("UPDATE actions SET status='FAILED', error='WITHDRAWN' WHERE idem=?", (idem,))
+            _not_before.pop(idem, None)
+            return False
         try:
             started = await city.start_action(engine._run_id(run_key), case_id, body, idem)
         except CityError as exc:
@@ -117,15 +126,17 @@ async def reconcile(run_key: str) -> list[str]:
     cases: list[str] = []
     try:
         now, run_id, spm = datetime.fromisoformat(city_now(run_key)), engine._run_id(run_key), _spm(run_key)
+        closing = engine.minutes_left(run_key) <= CLOSING_MINUTES
+        grace, grace_seconds, again = (1, 10, 1) if closing else (GRACE_MINUTES, GRACE_SECONDS, 3)
         for row in db.rows("SELECT * FROM actions WHERE run_key=? AND status='SENT' AND action_id IS NOT NULL AND ready_at IS NOT NULL", (run_key,)):
             try:
                 late = (now - datetime.fromisoformat(row["ready_at"])).total_seconds() / 60
             except (TypeError, ValueError):
                 continue
             key = "result:" + row["idem"]
-            if late < GRACE_MINUTES or late * spm < GRACE_SECONDS or time.time() < _not_before.get(key, 0):
+            if late < grace or late * spm < grace_seconds or time.time() < _not_before.get(key, 0):
                 continue
-            _not_before[key] = time.time() + 3 * spm      # look again at most every 3 city minutes
+            _not_before[key] = time.time() + again * spm      # look again at most every 3 city minutes (every minute when closing)
             try:
                 found = await city.action(run_id, row["action_id"])
             except CityError:

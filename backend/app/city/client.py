@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 
@@ -32,6 +33,17 @@ def start_drill(bank: str, seconds: float) -> float:
 
 def drill_bank() -> str:
     return _drill["bank"] if time.time() < _drill["until"] else ""
+
+
+def city_is_local() -> bool:
+    """True when the city is a Test Runner on this machine. Drills are for those; on any other city (the Evaluator)
+    they are refused unless the admin has switched them on for that connection."""
+    host = (urlparse(city_settings()[0]).hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1", "host.docker.internal") or host.endswith(".localhost")
+
+
+def drills_allowed() -> bool:
+    return city_is_local() or db.get_setting("drills_on_this_city") == city_tag()
 
 
 class CityError(Exception):
@@ -190,7 +202,8 @@ class City:
     async def start_action(self, run_id: str, case_id: str, body: dict, idem: str) -> dict:
         off = drill_bank()
         if off:
-            held = db.row("SELECT bank FROM freezes WHERE freeze_id=? ORDER BY updated DESC LIMIT 1", (body["freeze_id"],)) if body.get("freeze_id") else None
+            held = db.row("SELECT bank FROM freezes WHERE freeze_id=? AND run_key LIKE ? ORDER BY updated DESC LIMIT 1",
+                          (body["freeze_id"], f"{city_tag()}:{run_id}:%")) if body.get("freeze_id") else None   # freeze ids repeat across runs
             if off in (bank_of_account(body.get("account_id") or ""), (held or {}).get("bank")):
                 raise CityError(503, "BANK_UNAVAILABLE", "outage drill: this bank is switched off for a moment from the admin panel")
         # two quick tries only: the caller holds the case meanwhile, and core/outbox.py keeps sending it until the bank answers

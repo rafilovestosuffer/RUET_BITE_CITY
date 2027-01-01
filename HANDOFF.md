@@ -13,7 +13,7 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   wife's account refused; D12 RECOVERED and re-confirmed after RULE_CHANGE (DW-C11 -> DW-C12).
 - test-1, test-2: all four cases closed correctly.
 - Restart in the middle of a run: events caught up from the inbox, no duplicate action (after the fix of 09:48).
-- 6 unit tests pass (`backend/tests/test_core.py`). Both panels work on Postgres; officer scoping checked in the browser.
+- 46 unit tests pass at 11:43 (`backend/tests/`; the counts further down are from earlier hours). Both panels work on Postgres; officer scoping checked in the browser.
 - Fault tolerance (second session, 11:02-11:18; 24 unit tests pass, 6 of them in `backend/tests/test_resilience.py`):
   `core/outbox.py` re-sends unsent actions under their key and reads overdue results; every failed event is retried; one
   lock per run for "same theft or new case"; model time budget and circuit breaker; every failure row has a `handled`

@@ -129,7 +129,7 @@ export function cost(page, state) {
 export function city(page) {
   const body = h("div", {});
   fill(page.root, heading("City connection", "Switch between the Test Runner and the Evaluator without a new deployment."), body);
-  page.live(body, () => api("/admin/city"), c => {
+  const live = page.live(body, () => api("/admin/city"), c => {
     const url = h("input", { value: c.url, required: true, type: "url" }), key = h("input", { type: "password", autocomplete: "off", placeholder: c.key_set ? `Set (${c.key_hint}). Type a new key to replace it.` : "Paste the city key" }), err = h("p", { class: "err", role: "alert" }), out = h("div", { role: "status" });
     const save = h("button", { class: "btn primary" }, "Save connection");
     const readyOut = h("div", { role: "status" });
@@ -139,7 +139,11 @@ export function city(page) {
       field("City address (CITY_URL)", url), field("City key (CITY_KEY)", key, "Leave empty to keep the key that is set."), err, h("div", { class: "row" }, save, check), out)),
     panel("Ready for a run?", padded(h("p", {}, "Checks everything a run needs in one go: database, city, rule cards, the model and what is left on its key."),
       h("div", { class: "row" }, btn("Run the checks", async () => { fill(readyOut, "Checking…"); try { const r = await api("/admin/ready"); fill(readyOut, h("ul", { class: "plainlist" }, r.checks.map(c => h("li", { class: "line" }, h("span", {}, h("b", {}, c.what), " ", c.detail), badge(c.ok ? "OK" : "Needs attention", c.ok ? "good" : "bad"))))); } catch (e) { fill(readyOut, badge(e.message, "bad")); } })), readyOut)),
-    panel("Outage drill", padded(h("p", {}, "For 30 seconds every request to one bank fails before it leaves, as if the bank were down. The requests are kept, sent again under the same key and delivered once. Watch it under Activity and failures. The drill ends by itself."),
+    panel("Outage drill", c.drills_allowed === false ? padded(h("p", {}, "Drills are switched off for this city connection, because it is not a Test Runner on this machine. A drill holds back real requests for a short while, so on the Evaluator it has to be allowed on purpose."),
+      h("div", { class: "row" }, btn("Allow drills on this connection", () => confirmAction({ title: "Allow drills on this city connection?", text: "Use this only when you want to show an outage live. Switching to another city forbids them again.", action: "Allow drills", danger: true,
+        run: async () => { await api("/admin/drill/allow", { method: "POST", body: { on: true } }); live.now(); }, done: "Drills are allowed on this connection" }), { kind: "danger" })))
+    : padded(h("p", {}, "For 30 seconds every request to one bank fails before it leaves, as if the bank were down. The requests are kept, sent again under the same key and delivered once. Watch it under Activity and failures. The drill ends by itself."),
+      c.local === false ? h("div", { class: "row" }, btn("Forbid drills on this connection again", async () => { await api("/admin/drill/allow", { method: "POST", body: { on: false } }); live.now(); }, { small: true })) : null,
       h("div", { class: "row" }, drillBank, btn("Start a 30 second outage", () => confirmAction({ title: `Make ${BANKS[drillBank.value]} unreachable for 30 seconds?`, text: "Only requests from this service to that bank are held back. Cases of other banks keep going.", action: "Start the drill", danger: true,
         run: async () => { await api("/admin/drill/outage", { method: "POST", body: { bank: drillBank.value, seconds: 30 } }); }, done: `${BANKS[drillBank.value]} is unreachable for 30 seconds` }), { kind: "danger" })),
       h("p", {}, "Or switch the model off for 60 seconds: messages are then read by keyword rules and closing texts come from fixed templates, and each step says so."),

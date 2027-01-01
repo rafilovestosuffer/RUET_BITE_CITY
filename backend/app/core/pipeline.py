@@ -545,6 +545,10 @@ async def housekeeping() -> None:
             for run in db.rows("SELECT * FROM runs WHERE status='RUNNING'"):
                 run_key, left = run["run_key"], engine.minutes_left(run["run_key"])
                 spawn(_deliver(run_key))      # its own task: a bank that is down must never delay the closing sweep
+                if time.time() - _last_minute.get(run_key, 0) >= max(2.0, run["spm"] or 9):     # once a city minute
+                    _last_minute[run_key] = time.time()
+                    spawn(_sync_clock(run_key, run["run_id"]))
+                    spawn(_reconcile(run_key))
                 open_cases = [c["case_id"] for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,))]
                 if left <= 1.5 and run["swept"] < 4:      # last call: close whatever is still open
                     db.run("UPDATE runs SET swept=4 WHERE run_key=?", (run_key,))
@@ -560,7 +564,6 @@ async def housekeeping() -> None:
                         spawn(advance(run_key, case_id))
                 elif time.time() - _last_tick.get(run_key, 0) >= max(3.0, 3 * (run["spm"] or 9)):
                     _last_tick[run_key] = time.time()
-                    spawn(_reconcile(run_key))
                     for case_id in open_cases:
                         spawn(advance(run_key, case_id))
                     under_review = db.rows("SELECT DISTINCT case_id FROM freezes WHERE run_key=? AND status='UNDER_REVIEW'", (run_key,))
@@ -569,6 +572,26 @@ async def housekeeping() -> None:
                             spawn(advance(run_key, c["case_id"]))
         except Exception:  # noqa: BLE001
             log.exception("housekeeping")
+
+
+_last_minute: dict[str, float] = {}
+
+
+async def _sync_clock(run_key: str, run_id: str) -> None:
+    """Set our clock by the city's own (GET /runs/{run}); between these readings it runs at the run's speed.
+
+    The closing sweep depends on this clock. The same answer also tells us when a run has ended although its last
+    event never reached us: then the inbox is read, so the run is closed here too.
+    """
+    try:
+        found = await city.call("GET", f"/runs/{run_id}", tries=1)
+    except CityError:
+        return
+    note_city_time(run_key, found.get("at") or "", exact=True)
+    if found.get("ends_at"):
+        db.run("UPDATE runs SET ends_at=? WHERE run_key=? AND (ends_at IS NULL OR ends_at<>?)", (found["ends_at"], run_key, found["ends_at"]))
+    if found.get("status") == "ENDED":
+        await catch_up(run_key)
 
 
 async def _deliver(run_key: str) -> None:
@@ -615,6 +638,8 @@ async def recover() -> None:
         fetched = await catch_up(run["run_key"])
         if fetched:
             log.info("caught up %s events for %s", fetched, run["run_key"])
+        if run["status"] == "RUNNING":
+            await _sync_clock(run["run_key"], run["run_id"])     # the events just fetched carry old times: ask the city what time it is
         unsent = db.row("SELECT COUNT(*) AS c FROM actions WHERE run_key=? AND status IN ('PLANNED','RETRY')", (run["run_key"],))["c"]
         if run["status"] == "RUNNING" or fetched or in_flight.get(run["run_key"]):
             failure(run["run_key"], None, None, "backend restarted in the middle of a run",
