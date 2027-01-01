@@ -28,11 +28,7 @@ export function loginPage(app, kind, startDemo) {
       const r = await api("/auth/login", { method: "POST", body: { email: email.value, password: pw.value } });
       session.set(r.token, r.user, { remember: keep.checked }); location.hash = home(r.user);
     }, admin ? null : h("p", { class: "row" }, "New at the fraud desk?", h("a", { class: "btn small", href: "#/register" }, icon("users", 15), "Register / Ask for access")));
-  const demoError = h("p", { class: "err", role: "alert" }), demo = key => startDemo(key).catch(e => { demoError.textContent = e.message; });
-  fill(app, frame(h("nav", { class: "seg", "aria-label": "Who is signing in" }, h("a", { href: "#/login", "aria-current": admin ? null : "page" }, "Bank officer"), h("a", { href: "#/login/admin", "aria-current": admin ? "page" : null }, "Admin")), view,
-    // sign-in is the way to the real records; the fictional demo stays reachable, but cannot be mistaken for them
-    h("div", { class: "trydemo" }, h("p", {}, "No account? The same screens with fictional demo data, not the records of any run: ", h("button", { type: "button", class: "linkish", onclick: () => demo("admin") }, "admin demo"), ", ",
-      h("button", { type: "button", class: "linkish", onclick: () => demo("NEON") }, "bank demo"), "."), demoError)));
+  fill(app, frame(h("nav", { class: "seg", "aria-label": "Who is signing in" }, h("a", { href: "#/login", "aria-current": admin ? null : "page" }, "Bank officer"), h("a", { href: "#/login/admin", "aria-current": admin ? "page" : null }, "Admin")), view));
   email.focus();
 }
 

@@ -7,8 +7,8 @@ fault tolerance 20, answers 15, clear story and value 10** (ties are broken by e
 ## Before our turn (an organiser starts a problem about 5 minutes earlier)
 
 - Window 1: admin panel on the deployed URL, **Overview**. After sign-in the panels open on the live run by themselves; if an
-  older run is shown, a green line under the top bar says "R-x has started": press **Show R-x** (or the live chip in the header).
-- Window 2: bank portal (BCB login), **Worklist**. Tab 3: admin **City connection** (outage drill, restart).
+  older run is shown, a green line under the top bar says "R-x has started": press **Show R-x** (or pick the run in the run picker of the top bar).
+- Window 2: bank portal (BCB login), **Overview**, then **Cases**. Tab 3: admin **City connection** (outage drill, restart).
 - Tab 4: `docs/architecture.md` on GitHub. Phone timer at 4:00. The owner column of the answers table is filled in.
 
 ## The 4 minutes
@@ -47,7 +47,7 @@ enforced in the server's read model.
 
 ## The live system (25)
 
-- If the run is busy: worklist (urgent and unsure first), then the newest open theft case.
+- If the run is busy: the case list (urgent and unsure first), then the newest open theft case.
 - If the run is quiet: the latest closed case of this run, then Overview: cases, money totals, median time to the first freeze request.
 - Always say what is live: the header shows the run, the city time and the city minutes left.
 - Never open the demo data during the presentation: judges want the records of the live run.
