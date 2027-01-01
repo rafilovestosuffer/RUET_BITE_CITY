@@ -6,16 +6,18 @@ const BOX = { w: 156, h: 50 }, LEFT = 92, W = 940;
 const NS = "http://www.w3.org/2000/svg";
 const s = (tag, attrs, ...kids) => { const el = document.createElementNS(NS, tag); for (const k in attrs) if (attrs[k] != null) el.setAttribute(k, attrs[k]); el.append(...kids); return el; };
 
-/** Accounts of other banks arrive with a shortened id, so several can share one name: they are drawn as one box. */
+/** Accounts of other banks arrive with a shortened name, but the server gives every account its own opaque id
+ *  (`id`, `from_id`, `to_id`), so two masked accounts stay two boxes. Older records without ids fall back to the name. */
 function merge(graph) {
   const nodes = new Map();
+  for (const e of graph.edges || []) { e.a = e.from_id || e.from; e.b = e.to === "CASH" ? "CASH" : (e.to_id || e.to); }
   for (const n of graph.nodes || []) {
-    const old = nodes.get(n.account);
-    if (!old) nodes.set(n.account, { ...n, several: 1 });
+    const key = n.id || n.account, old = nodes.get(key);
+    if (!old) nodes.set(key, { ...n, key, several: 1 });
     else { old.several += 1; old.hop = Math.min(old.hop, n.hop); for (const k of ["received", "resting", "moved", "cash_out", "frozen"]) old[k] = (old[k] || 0) + (n[k] || 0); }
   }
-  for (const e of graph.edges || []) if (!nodes.has(e.from)) nodes.set(e.from, { account: e.from, bank: e.from_bank, hop: 0, victim: true });
-  for (const e of graph.edges || []) if (e.to !== "CASH" && !nodes.has(e.to)) nodes.set(e.to, { account: e.to, bank: e.to_bank, hop: (nodes.get(e.from)?.hop || 0) + 1, untraced: true });
+  for (const e of graph.edges || []) if (!nodes.has(e.a)) nodes.set(e.a, { account: e.from, key: e.a, bank: e.from_bank, hop: 0, victim: true });
+  for (const e of graph.edges || []) if (e.to !== "CASH" && !nodes.has(e.b)) nodes.set(e.b, { account: e.to, key: e.b, bank: e.to_bank, hop: (nodes.get(e.a)?.hop || 0) + 1, untraced: true });
   return [...nodes.values()].filter(n => ORDER.includes(n.bank));
 }
 
@@ -37,7 +39,7 @@ export function moneyMap(graph, pending = {}) {
   let y = 0;
   for (const bank of ORDER.filter(b => nodes.some(n => n.bank === b))) {
     const mine = nodes.filter(n => n.bank === bank), used = {};
-    for (const n of mine) { const i = used[n.hop] = (used[n.hop] ?? -1) + 1; pos[n.account] = { x: LEFT + n.hop * step, y: y + 14 + i * (BOX.h + 24), n }; }
+    for (const n of mine) { const i = used[n.hop] = (used[n.hop] ?? -1) + 1; pos[n.key] = { x: LEFT + n.hop * step, y: y + 14 + i * (BOX.h + 24), n }; }
     const height = Math.max(...Object.values(used).map(i => i + 1)) * (BOX.h + 24) + 6;
     lanes.push({ bank, y, height }); y += height;
   }
@@ -47,7 +49,7 @@ export function moneyMap(graph, pending = {}) {
   svg.append(defs, ...lanes.map((l, i) => s("g", {}, s("rect", { x: 0, y: l.y, width: W, height: l.height, class: i % 2 ? "lane odd" : "lane" }), s("text", { x: 16, y: l.y + 32, class: "lanename" }, l.bank, s("title", {}, BANKS[l.bank])))));
   const labels = [], drawn = [];
   for (const e of edges) {
-    const a = pos[e.from], b = pos[e.to]; if (!a || !b) continue;
+    const a = pos[e.a], b = pos[e.b]; if (!a || !b) continue;
     const x1 = a.x + BOX.w, y1 = a.y + BOX.h / 2, x2 = b.x, y2 = b.y + BOX.h / 2, bend = Math.max((x2 - x1) / 2, 30);
     const path = a === b ? `M${x1 - 40} ${a.y} c 0 -22 36 -22 36 0` : x2 > x1 ? `M${x1} ${y1} C ${x1 + bend} ${y1}, ${x2 - bend} ${y2}, ${x2 - 2} ${y2}` : `M${a.x + BOX.w / 2} ${a.y + BOX.h} L ${b.x + BOX.w / 2} ${b.y}`;
     const line = s("path", { d: path, class: "flow", "marker-end": "url(#tip)" }, s("title", {}, `${e.ref || "Transfer"}: ${taka(e.amount)} from ${e.from} to ${e.to}`));
@@ -59,8 +61,8 @@ export function moneyMap(graph, pending = {}) {
   const groups = [];
   const show = n => {
     groups.forEach(([g, m]) => g.setAttribute("aria-pressed", m === n));
-    drawn.forEach(({ e, line }) => line.classList.toggle("on", e.from === n.account || e.to === n.account));
-    const sent = edges.filter(e => e.from === n.account && e.to !== "CASH").reduce((t, e) => t + e.amount, 0);
+    drawn.forEach(({ e, line }) => line.classList.toggle("on", e.a === n.key || e.b === n.key));
+    const sent = edges.filter(e => e.a === n.key && e.to !== "CASH").reduce((t, e) => t + e.amount, 0);
     detail.textContent = `${n.account} at ${BANKS[n.bank]}${n.several > 1 ? ` (${n.several} accounts, ids hidden)` : ""}: ` + (n.victim ? `${taka(sent)} left this account.`
       : n.untraced ? "money reached it, but the trace did not go further."
       : `received ${taka(n.received)}` + (n.moved ? `, sent on ${taka(n.moved)}` : "") + (n.cash_out ? `, ${taka(n.cash_out)} taken as cash` : "") + `. Of the traced money ${taka(n.resting)} is still there, ${taka(n.frozen || 0)} under a freeze.`);

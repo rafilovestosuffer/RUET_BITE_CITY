@@ -70,7 +70,7 @@ export function shell(page, app, active, reroute, switchDemo) {
     if (session.run && !list.some(r => r.run_key === session.run)) list.push({ run_key: session.run, run_id: session.run.split(":")[1] || session.run, status: "" });
     if (document.activeElement !== runs) { fill(runs, h("option", { value: "" }, "All runs"), ...list.map(r => h("option", { value: r.run_key, selected: r.run_key === session.run }, `${r.run_id}${r.status ? `, ${r.status.toLowerCase()}` : ""}${r.starts_at ? `, from ${clock(r.starts_at)}` : ""}`))); }
     const on = list.filter(r => r.status === "RUNNING");
-    fill(live, ...on.slice(0, 2).map(r => h("span", {}, h("i"), h("b", {}, `${r.run_id} live`), r.city_now ? ` City time ${clock(r.city_now)}, ${Math.max(0, Math.round(r.minutes_left))} min left` : "")));
+    fill(live, ...on.slice(0, 2).map(r => h("span", {}, h("i"), h("b", {}, `${r.run_id} live`), r.city_now ? ` City time ${clock(r.city_now)}` + (Number.isFinite(Number(r.minutes_left)) ? `, ${Math.max(0, Math.round(r.minutes_left))} min left` : "") : "")));
   };
   loadRuns(); page.timers.push(setInterval(() => { if (!document.hidden) loadRuns(); }, 8000));
   const content = h("main", { id: "main", tabindex: -1 });
