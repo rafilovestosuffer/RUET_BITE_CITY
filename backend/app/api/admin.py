@@ -2,6 +2,7 @@
 import asyncio
 import os
 import time
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -89,7 +90,55 @@ def overview(run: str | None = None, _: dict = Depends(admin_only)) -> dict:
     events = db.row(f"SELECT COUNT(*) AS c, SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) AS errors, SUM(CASE WHEN status IN ('new','working') THEN 1 ELSE 0 END) AS waiting FROM events {where}", args)
     url, key = city_settings()
     return {"banks": banks, "totals": totals, "llm": {"cost": round(cost["c"], 5), "calls": cost["n"]}, "events": events,
-            "city": {"url": url, "key_set": bool(key)}}
+            "city": {"url": url, "key_set": bool(key)}, "resilience": resilience(where, args)}
+
+
+# What went wrong, grouped the way an operator asks about it: (label, how it shows, the `what` texts that count).
+INCIDENTS = [
+    ("Duplicate events ignored", "good", ("same event arrived twice",)),
+    ("Missed events fetched from the city", "good", ("events were missed",)),
+    ("Restarts in the middle of a run", "good", ("backend restarted",)),
+    ("Requests delivered on a later attempt", "good", ("bank did not answer", "request was not sent before a stop")),
+    ("Results read from the city", "good", ("result event was not applied",)),
+    ("Bank rejections corrected", "warn", ("freeze rejected", "confirm rejected")),
+    ("Events tried again", "warn", ("event ",)),
+    ("Model outages bridged", "warn", ("no model answered", "rule change read without a model")),
+    ("Temporary freezes that ended", "bad", ("temporary freeze lapsed",)),
+    ("Requests never delivered", "bad", ("request never delivered",)),
+]
+# What the service does about a failure that was recorded without its own `handled` text.
+HANDLED = [
+    ("freeze rejected", "the bank's reason is kept as a lesson for this run and the next request is corrected for it"),
+    ("confirm rejected", "the reason is recorded; the freeze is confirmed again with what the bank asks for, or the record says it stays temporary"),
+    ("temporary freeze lapsed", "the case is looked at again at once; money still in the account is requested again"),
+    ("event ", "kept and tried again with a growing pause"),
+    ("case not closed", "closed at the next pass, or recorded as unfinished if the run had ended"),
+    ("step failed", "the case is looked at again at the next pass; every action keeps its key"),
+    ("rule change read without a model", "the old rule card is kept under the new document id; the bank's answer corrects it"),
+    (" not started", "kept and sent again under the same key until the bank answers"),
+]
+
+
+def handled_text(row: dict) -> str:
+    if row.get("handled"):
+        return row["handled"]
+    what = row.get("what") or ""
+    return next((text for mark, text in HANDLED if what.startswith(mark) or what.endswith(mark)), "recorded for the operator")
+
+
+def resilience(where: str, args: tuple) -> dict:
+    """What failed and was absorbed, the last start, and how fast a theft report becomes a freeze request."""
+    counts = {r["what"]: r["c"] for r in db.rows(f"SELECT what, COUNT(*) AS c FROM failures {where} GROUP BY what", args)}
+    groups = [{"label": label, "tone": tone, "count": sum(c for what, c in counts.items() if what.startswith(marks))}
+              for label, tone, marks in INCIDENTS]
+    asked = {(r["run_key"], r["case_id"]): r["at"] for r in db.rows(
+        f"SELECT run_key, case_id, MIN(at_city) AS at FROM case_steps {where}{' AND' if where else ' WHERE'} step LIKE 'Asked % to freeze %' GROUP BY run_key, case_id", args)}
+    told = {(r["run_key"], r["case_id"]): r["at"] for r in db.rows(
+        f"SELECT run_key, case_id, MIN(at) AS at FROM messages {where}{' AND' if where else ' WHERE'} case_id IS NOT NULL GROUP BY run_key, case_id", args)}
+    waits = sorted((datetime.fromisoformat(asked[k]) - datetime.fromisoformat(told[k])).total_seconds() / 60 for k in asked if told.get(k))
+    return {"groups": groups, "total": sum(counts.values()), "starts": int(db.get_setting("boots", "0") or 0),
+            "started_at": float(db.get_setting("started_at", "0") or 0),
+            "freeze_wait": {"cases": len(waits), "median_minutes": round(waits[len(waits) // 2], 1) if waits else None}}
 
 
 @router.get("/admin/users")
@@ -122,6 +171,8 @@ def activity(run: str | None = None, _: dict = Depends(admin_only)) -> dict:
     for s in steps:
         s["banks"] = db.loads(s["banks"], [])
     failures = db.rows(f"SELECT * FROM failures {where} ORDER BY id DESC LIMIT 60", args)
+    for f in failures:
+        f["handled"] = handled_text(f)      # every failure is shown with what the service did about it
     return {"steps": steps, "failures": failures}
 
 

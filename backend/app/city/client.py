@@ -75,7 +75,8 @@ class City:
             except ValueError:
                 body = {}
             err = CityError(r.status_code, body.get("error", "HTTP_ERROR"), body.get("message", ""), body)
-            retryable = r.status_code in (429, 500, 503, 504) and (method == "GET" or idem is not None)
+            # a busy signal or any failure on the server's side (a gateway's 502 too) is worth another try
+            retryable = (r.status_code == 429 or r.status_code >= 500) and (method == "GET" or idem is not None)
             if not retryable:
                 raise err
             last = err
@@ -170,7 +171,8 @@ class City:
                                idem=f"add-{run_id}-{message_id}")
 
     async def start_action(self, run_id: str, case_id: str, body: dict, idem: str) -> dict:
-        return await self.call("POST", f"/runs/{run_id}/cases/{case_id}/actions", json=body, idem=idem)
+        # two quick tries only: the caller holds the case meanwhile, and core/outbox.py keeps sending it until the bank answers
+        return await self.call("POST", f"/runs/{run_id}/cases/{case_id}/actions", json=body, idem=idem, tries=2)
 
     async def close_case(self, run_id: str, case_id: str, outcome: str, message_to_caller: str,
                          report_to_bank: str, evidence: list[str]) -> dict:

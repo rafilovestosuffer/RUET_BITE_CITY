@@ -7,7 +7,7 @@ import time
 
 from ..city.client import CityError, city, city_tag
 from ..store import db
-from . import engine, explain
+from . import engine, explain, outbox
 from .records import failure, load_case, new_case, note_city_time, save_case, step
 from .rulecards import extract_card
 from .files import pdf_to_text_or_images
@@ -62,6 +62,8 @@ def ingest(event: dict) -> tuple[str, int] | None:
     if run:
         seen = db.row("SELECT digest FROM events WHERE run_key=? AND n=?", (run["run_key"], n))
         if seen and seen["digest"] == digest:
+            failure(run["run_key"], None, None, "same event arrived twice", f"{event['kind']} #{n}",
+                    handled="kept once; the second copy was answered 200 and ignored")
             return None
         if seen or run["status"] == "ENDED":   # same run id, different night: a new run that reuses the id
             run = None
@@ -74,14 +76,14 @@ def ingest(event: dict) -> tuple[str, int] | None:
     db.run("INSERT INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
            (run_key, n, event["kind"], event.get("at"), db.dumps(event), digest, time.time()))
     if n > (run["last_n"] or 0) + 1:
-        spawn(catch_up(run_key))
+        spawn(catch_up(run_key, gap=True))
     db.run("UPDATE runs SET last_n=? WHERE run_key=? AND last_n<?", (n, run_key, n))
     note_city_time(run_key, event.get("at", ""))
     return run_key, n
 
 
-async def catch_up(run_key: str) -> int:
-    """Fetch from the city every event we do not hold (after a restart, or when a number was skipped)."""
+async def catch_up(run_key: str, gap: bool = False) -> int:
+    """Fetch from the city every event we do not hold (after a restart, or when a number was skipped: `gap`)."""
     run = db.row("SELECT * FROM runs WHERE run_key=?", (run_key,))
     held = {r["n"] for r in db.rows("SELECT n FROM events WHERE run_key=?", (run_key,))}
     after = 0
@@ -102,6 +104,9 @@ async def catch_up(run_key: str) -> int:
         db.run("UPDATE runs SET last_n=? WHERE run_key=? AND last_n<?", (event["n"], run_key, event["n"]))
         spawn(handle(run_key, event["n"]))
         fresh += 1
+    if gap and fresh:
+        failure(run_key, None, None, "events were missed", f"{fresh} event(s) after #{after} had not arrived",
+                handled="fetched from the city's inbox and handled through the same path")
     return fresh
 
 
@@ -156,7 +161,8 @@ async def handle(run_key: str, n: int) -> None:
     except Exception as exc:  # noqa: BLE001 - one bad event must never stop the service
         log.exception("event %s #%s (%s) failed", run_key, n, kind)
         db.run("UPDATE events SET status='error', error=? WHERE run_key=? AND n=?", (f"{type(exc).__name__}: {exc}"[:400], run_key, n))
-        failure(run_key, None, None, f"event {kind} #{n} failed", f"{type(exc).__name__}: {exc}")
+        failure(run_key, None, None, f"event {kind} #{n} failed", f"{type(exc).__name__}: {exc}",
+                handled=f"kept and tried again, up to {len(RETRY_AFTER)} times with a growing pause")
 
 
 async def advance(run_key: str, case_id: str, force_close: bool = False, last_call: bool = False) -> None:
@@ -260,7 +266,29 @@ async def on_message(run_key: str, m: dict) -> None:
            (run_key, m["id"], run_key, m["id"]))
 
 
+_intake: dict[str, asyncio.Lock] = {}
+
+
+def intake_lock(run_key: str) -> asyncio.Lock:
+    """One message at a time decides "same matter or a new case" in a run.
+
+    Messages are read in parallel, so without this two people writing about the same theft in the same second would
+    both find no case and open two, and the same money could be asked for twice.
+    """
+    return _intake.setdefault(run_key, asyncio.Lock())
+
+
 async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> str:
+    async with intake_lock(run_key):
+        return await _theft_intake(run_key, m, read, refs)
+
+
+async def release_intake(run_key: str, m: dict, read: dict) -> str:
+    async with intake_lock(run_key):
+        return await _release_intake(run_key, m, read)
+
+
+async def _theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> str:
     run_id, customer = m["run_id"], m["customer"]
     existing = _find_theft_case(run_key, refs, customer, read)
     if existing and existing["status"] == "OPEN":
@@ -316,7 +344,7 @@ async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> st
     return "case"
 
 
-async def release_intake(run_key: str, m: dict, read: dict) -> str:
+async def _release_intake(run_key: str, m: dict, read: dict) -> str:
     run_id, customer, lang = m["run_id"], m["customer"], read.get("language", "en")
     own = customer.get("accounts", [])
     open_case = db.row("SELECT case_id FROM cases WHERE run_key=? AND kind='RELEASE' AND status='OPEN' AND customer_id=?", (run_key, customer["id"]))
@@ -417,10 +445,11 @@ async def housekeeping() -> None:
     while True:
         await asyncio.sleep(1.0)
         try:
+            for run in db.rows("SELECT run_key FROM runs WHERE status<>'ENDED'"):     # also while the banks are still joining
+                _retry_failed_events(run["run_key"])
             for run in db.rows("SELECT * FROM runs WHERE status='RUNNING'"):
                 run_key, left = run["run_key"], engine.minutes_left(run["run_key"])
-                await engine.retry_unsent(run_key)
-                _retry_failed_events(run_key)
+                spawn(_deliver(run_key))      # its own task: a bank that is down must never delay the closing sweep
                 open_cases = [c["case_id"] for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,))]
                 if left <= 1.5 and run["swept"] < 4:      # last call: close whatever is still open
                     db.run("UPDATE runs SET swept=4 WHERE run_key=?", (run_key,))
@@ -436,6 +465,7 @@ async def housekeeping() -> None:
                         spawn(advance(run_key, case_id))
                 elif time.time() - _last_tick.get(run_key, 0) >= max(3.0, 3 * (run["spm"] or 9)):
                     _last_tick[run_key] = time.time()
+                    spawn(_reconcile(run_key))
                     for case_id in open_cases:
                         spawn(advance(run_key, case_id))
                     under_review = db.rows("SELECT DISTINCT case_id FROM freezes WHERE run_key=? AND status='UNDER_REVIEW'", (run_key,))
@@ -446,26 +476,57 @@ async def housekeeping() -> None:
             log.exception("housekeeping")
 
 
-_event_retries: dict[tuple[str, int], int] = {}
+async def _deliver(run_key: str) -> None:
+    """Send unsent actions again (core/outbox.py) and move on the cases whose action went through."""
+    for case_id in await outbox.deliver(run_key):
+        await advance(run_key, case_id)
+
+
+async def _reconcile(run_key: str) -> None:
+    """Read overdue results from the city (core/outbox.py) and move on the cases they belong to."""
+    for case_id in await outbox.reconcile(run_key):
+        await advance(run_key, case_id)
+
+
+RETRY_AFTER = (1, 2, 5, 15, 30)      # real seconds before each new try of an event whose handling failed
+_event_retries: dict[tuple[str, int], tuple[int, float]] = {}
 
 
 def _retry_failed_events(run_key: str) -> None:
-    """An event whose handling failed (for example a result that overtook its action) is tried again, a few times."""
-    for e in db.rows("SELECT n, kind FROM events WHERE run_key=? AND status='error' AND kind IN ('ACTION_RESULT','CALLER_UPDATE','TRANSFER_SEEN','FREEZE_LAPSED')", (run_key,)):
+    """An event whose handling failed is tried again a few times, with a growing pause.
+
+    It covers a result that overtook its action and a short failure of the database, the city or a model. Every kind
+    is retried: one error must not leave a customer's message unanswered, and a failed BANK_JOINED would keep the run's
+    clock from starting. Handlers are safe to repeat (stored keys, `handled` marks, upserts).
+    """
+    for e in db.rows("SELECT n FROM events WHERE run_key=? AND status='error'", (run_key,)):
         key = (run_key, e["n"])
-        if _event_retries.get(key, 0) < 5:
-            _event_retries[key] = _event_retries.get(key, 0) + 1
-            db.run("UPDATE events SET status='new' WHERE run_key=? AND n=? AND status='error'", (run_key, e["n"]))
-            spawn(handle(run_key, e["n"]))
+        tries, since = _event_retries.setdefault(key, (0, time.time()))
+        if tries < len(RETRY_AFTER) and time.time() - since >= RETRY_AFTER[tries]:
+            _event_retries[key] = (tries + 1, time.time())
+            if db.run("UPDATE events SET status='new' WHERE run_key=? AND n=? AND status='error'", (run_key, e["n"])):
+                spawn(handle(run_key, e["n"]))
 
 
 async def recover() -> None:
     """After a start: finish what was in flight and fetch what we missed."""
-    tag = city_tag()
+    tag, began = city_tag(), time.time()
+    db.set_setting("boots", str(int(db.get_setting("boots", "0") or 0) + 1))
+    db.set_setting("started_at", str(began))
+    in_flight: dict[str, int] = {}
+    for e in db.rows("SELECT run_key FROM events WHERE status IN ('new','working')"):
+        in_flight[e["run_key"]] = in_flight.get(e["run_key"], 0) + 1
     for run in db.rows("SELECT * FROM runs WHERE status<>'ENDED' AND city=?", (tag,)):
         fetched = await catch_up(run["run_key"])
         if fetched:
             log.info("caught up %s events for %s", fetched, run["run_key"])
+        unsent = db.row("SELECT COUNT(*) AS c FROM actions WHERE run_key=? AND status IN ('PLANNED','RETRY')", (run["run_key"],))["c"]
+        if run["status"] == "RUNNING" or fetched or in_flight.get(run["run_key"]):
+            failure(run["run_key"], None, None, "backend restarted in the middle of a run",
+                    f"{in_flight.get(run['run_key'], 0)} event(s) were being handled, {fetched} arrived while it was down, "
+                    f"{unsent} action(s) were not yet delivered",
+                    handled=f"events resumed and fetched from the city's inbox in {time.time() - began:.1f} s; "
+                            "every action keeps its key, so nothing is sent twice")
     for e in db.rows("SELECT run_key, n FROM events WHERE status IN ('new','working') ORDER BY run_key, n"):
         db.run("UPDATE events SET status='new' WHERE run_key=? AND n=?", (e["run_key"], e["n"]))
         spawn(handle(e["run_key"], e["n"]))

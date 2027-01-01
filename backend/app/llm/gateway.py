@@ -4,6 +4,7 @@ It routes to a cheap primary model with a fallback on another provider, asks for
 meters every call against a case, and returns None on any failure so callers can fall back to
 rules. The LLM gets no tools: it only turns text and page images into typed data.
 """
+import asyncio
 import base64
 import hashlib
 import json
@@ -21,6 +22,32 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 _http = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0))   # 15 s is more than a city minute; a slower answer is not worth waiting for
 _cache: dict[str, Any] = {}
 
+# Circuit breaker: when the provider is down, every message would otherwise wait out two timeouts before the keyword
+# reader takes over. After BREAK_AFTER calls in a row with no answer, the model is skipped for BREAK_FOR seconds.
+BREAK_AFTER, BREAK_FOR, BUDGET = 3, 45.0, (12.0, 8.0)     # BUDGET: seconds for the first model, then for the fallback
+_failed_in_a_row = 0
+_skip_until = 0.0
+
+
+def breaker_open() -> bool:
+    return time.time() < _skip_until
+
+
+def _note(answered: bool, purpose: str, ctx: dict) -> None:
+    """Count calls without an answer; open the breaker, and put it on record, when there are too many in a row."""
+    global _failed_in_a_row, _skip_until
+    if answered:
+        _failed_in_a_row = 0
+        return
+    _failed_in_a_row += 1
+    if _failed_in_a_row >= BREAK_AFTER and not breaker_open():
+        _skip_until = time.time() + BREAK_FOR
+        log.warning("no model answered %d calls in a row: skipping the model for %d s", _failed_in_a_row, BREAK_FOR)
+        db.insert("INSERT INTO failures (run_key, case_id, bank, what, detail, handled, at) VALUES (?,?,?,?,?,?,?)",
+                  (ctx.get("run_key"), ctx.get("case_id"), None, "no model answered",
+                   f"{_failed_in_a_row} calls in a row failed (last: {purpose})",
+                   f"keyword reader and fixed texts are used; the model is tried again after {int(BREAK_FOR)} s", db.now()))
+
 
 def image_part(png: bytes) -> dict:
     return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(png).decode()}}
@@ -37,14 +64,21 @@ def _record(purpose: str, model: str, usage: dict, ms: int, ok: bool, ctx: dict)
 
 
 async def ask_json(purpose: str, system: str, user: str | list, schema: dict, *, ctx: dict | None = None,
-                   model: str | None = None, max_tokens: int = 700) -> dict | None:
-    """One structured call. Returns the parsed object, or None when every model failed."""
+                   model: str | None = None, max_tokens: int = 700, budget: tuple[float, float] = BUDGET) -> dict | None:
+    """One structured call. Returns the parsed object, or None when every model failed.
+
+    `budget` is the time in seconds the first model, then the fallback, may take. The default suits a message; reading
+    a whole bank document (a rule change) passes a longer one.
+    """
     ctx = ctx or {}
     if not OPENROUTER_API_KEY:
         return None
     key = hashlib.sha256(json.dumps([purpose, system, user, model], sort_keys=True, default=str).encode()).hexdigest()
     if key in _cache:
         return _cache[key]
+    if breaker_open():       # the provider is not answering: do not make this caller wait for it too
+        _record(purpose, "skipped", {}, 0, False, ctx)
+        return None
     body = {
         "models": [model or LLM_PRIMARY, LLM_FALLBACK] if (model or LLM_PRIMARY) != LLM_FALLBACK else [LLM_FALLBACK],
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -55,13 +89,15 @@ async def ask_json(purpose: str, system: str, user: str | list, schema: dict, *,
     started = time.time()
     for attempt in range(2):
         try:
-            r = await _http.post(URL, json=body, headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"})
+            r = await asyncio.wait_for(_http.post(URL, json=body, headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"},
+                                                  timeout=httpx.Timeout(budget[attempt], connect=5.0)), timeout=budget[attempt] + 1)
             data = r.json()
             if r.status_code != 200 or "choices" not in data:
                 raise ValueError(str(data.get("error", data))[:300])
             text = data["choices"][0]["message"]["content"] or ""
             parsed = json.loads(text[text.find("{"): text.rfind("}") + 1])
             _record(purpose, data.get("model", "?"), data.get("usage", {}), int((time.time() - started) * 1000), True, ctx)
+            _note(True, purpose, ctx)
             _cache[key] = parsed
             return parsed
         except Exception as exc:  # noqa: BLE001 - any failure means: use the no-LLM path
@@ -69,6 +105,7 @@ async def ask_json(purpose: str, system: str, user: str | list, schema: dict, *,
             if attempt == 0:
                 body["models"] = [LLM_FALLBACK]
     _record(purpose, "none", {}, int((time.time() - started) * 1000), False, ctx)
+    _note(False, purpose, ctx)
     return None
 
 

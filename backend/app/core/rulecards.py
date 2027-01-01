@@ -63,4 +63,5 @@ async def extract_card(doc: dict, text: str, images: list[bytes], ctx: dict | No
     user: str | list = header + text[:14000]
     if images:
         user = [{"type": "text", "text": header + "(scanned pages follow)"}] + [image_part(png) for png in images]
-    return await ask_json("rule_card", SYSTEM, user, CARD_SCHEMA, ctx=ctx, model=LLM_STRONG, max_tokens=2200)
+    # a whole document takes about 15 s to read, far longer than a message: it gets its own time budget
+    return await ask_json("rule_card", SYSTEM, user, CARD_SCHEMA, ctx=ctx, model=LLM_STRONG, max_tokens=2200, budget=(40.0, 20.0))

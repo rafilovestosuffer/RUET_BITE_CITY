@@ -37,9 +37,10 @@ def step(run_key: str, case_id: str | None, what: str, result: str = "", *, reas
          db.dumps(evidence or []), basis, db.dumps(unsure or []), db.dumps(sorted(set(banks or []))), db.dumps(detail or {})))
 
 
-def failure(run_key: str, case_id: str | None, bank: str | None, what: str, detail: str) -> None:
-    db.insert("INSERT INTO failures (run_key, case_id, bank, what, detail, at) VALUES (?,?,?,?,?,?)",
-              (run_key, case_id, bank, what, detail[:500], time.time()))
+def failure(run_key: str | None, case_id: str | None, bank: str | None, what: str, detail: str, handled: str | None = None) -> None:
+    """Record something that went wrong, and (in `handled`) what the service did about it."""
+    db.insert("INSERT INTO failures (run_key, case_id, bank, what, detail, handled, at) VALUES (?,?,?,?,?,?,?)",
+              (run_key, case_id, bank, what, detail[:500], handled, time.time()))
 
 
 def load_case(run_key: str, case_id: str) -> dict | None:

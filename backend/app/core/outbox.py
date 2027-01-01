@@ -1,0 +1,139 @@
+"""Delivery of actions: every request reaches its bank exactly once, whatever the bank or our own process does.
+
+`engine.issue` writes an action to the `actions` table before it sends it, under a key that is also its
+Idempotency-Key. This module finishes what that first attempt could not:
+
+- `deliver`: an action the bank did not take (503, 504, network trouble), or that we never got to send (the process
+  stopped between the write and the request), is sent again with its stored body under its stored key. The bank
+  either starts it now or returns the action it already started, so it can never exist twice. One quick attempt per
+  pass, a growing pause between passes, and no giving up while the run can still use the answer.
+- `reconcile`: an action that was started but whose result never reached its case (a lost or failed result event)
+  is read from the city and applied.
+
+Both are started by the housekeeper as their own tasks, so a bank that is down never delays the closing sweep.
+"""
+import logging
+import time
+from datetime import datetime
+
+from ..city.client import CityError, city
+from ..config import bank_of_account
+from ..store import db
+from . import engine
+from .records import city_now, failure, step
+
+log = logging.getLogger("outbox")
+OVER = ("CASE_CLOSED", "RUN_FINISHED", "RUN_NOT_FOUND")   # nothing can be delivered after these
+GRACE_MINUTES = 2          # how long a result may be late before we go and read it
+_running: set[str] = set()
+_not_before: dict[str, float] = {}   # action key -> real time of its next attempt
+
+
+def transient(exc: CityError) -> bool:
+    """Worth another attempt: no answer at all, a busy signal, or any failure on the server's side."""
+    return exc.status in (0, 429) or exc.status >= 500
+
+
+def _spm(run_key: str) -> float:
+    return (db.row("SELECT spm FROM runs WHERE run_key=?", (run_key,)) or {}).get("spm") or 9
+
+
+def _bank(body: dict) -> str | None:
+    return bank_of_account(body.get("account_id") or "")
+
+
+def _what(row: dict, body: dict) -> str:
+    amount = f"{body['amount']:,} Tk " if isinstance(body.get("amount"), int) else ""
+    target = body.get("account_id") or body.get("freeze_id") or body.get("info") or ""
+    return f"{row['type']} {amount}{('on ' if body.get('account_id') else '') + target}".strip()
+
+
+async def deliver(run_key: str) -> list[str]:
+    """Send every unsent action of a run again. Returns the cases whose action went through (to be advanced)."""
+    if run_key in _running:
+        return []
+    _running.add(run_key)
+    delivered: list[str] = []
+    try:
+        last_call = engine.minutes_left(run_key) <= 1.5
+        rows = db.rows("SELECT idem, case_id FROM actions WHERE run_key=? AND status IN ('RETRY','PLANNED') AND created < ?",
+                       (run_key, db.now() - 2))
+        for row in rows:
+            if time.time() < _not_before.get(row["idem"], 0) and not last_call:
+                continue
+            if await _attempt(run_key, row["case_id"], row["idem"], last_call):
+                delivered.append(row["case_id"])
+    except Exception:  # noqa: BLE001 - delivery must never stop the housekeeper
+        log.exception("deliver %s", run_key)
+    finally:
+        _running.discard(run_key)
+    return list(dict.fromkeys(delivered))
+
+
+async def _attempt(run_key: str, case_id: str, idem: str, last_call: bool) -> bool:
+    async with engine.lock_for(run_key, case_id):      # never beside the engine's own first attempt
+        row = db.row("SELECT * FROM actions WHERE idem=?", (idem,))
+        if not row or row["status"] not in ("RETRY", "PLANNED"):
+            return False
+        body = {k: v for k, v in db.loads(row["body"], {}).items() if k != "_key"}
+        bank, what, failed = _bank(body), _what(row, body), row["tries"] or 0
+        try:
+            started = await city.start_action(engine._run_id(run_key), case_id, body, idem)
+        except CityError as exc:
+            if transient(exc) and exc.code not in OVER and not last_call:
+                db.run("UPDATE actions SET status='RETRY', tries=tries+1, error=? WHERE idem=?", (exc.code, idem))
+                _not_before[idem] = time.time() + _spm(run_key) * min(failed + 1, 3)   # 1, 2, then 3 city minutes
+                return False
+            db.run("UPDATE actions SET status='FAILED', tries=tries+1, error=? WHERE idem=?", (exc.code, idem))
+            _not_before.pop(idem, None)
+            if exc.code not in OVER:
+                failure(run_key, case_id, bank, "request never delivered", f"{what}: {exc.code} after {failed + 1} attempts",
+                        handled="given up; the case is closed with what was achieved and says so")
+                step(run_key, case_id, f"{what} was never delivered", f"{exc.code} after {failed + 1} attempts",
+                     reasons=["The bank did not take the request before the run ended." if transient(exc)
+                              else f"The city refused it for good ({exc.message or exc.code}).",
+                              "Every attempt used the same key, so no second request can exist."],
+                     unsure=["whether the bank would have accepted it"], basis=body.get("basis"), banks=[bank] if bank else None)
+            return False
+        db.run("UPDATE actions SET status='SENT', action_id=?, ready_at=?, error=NULL WHERE idem=?",
+               (started["action_id"], started.get("ready_at"), idem))
+        _not_before.pop(idem, None)
+        failure(run_key, case_id, bank, "bank did not answer" if failed else "request was not sent before a stop",
+                f"{what}: {row['error'] or 'process stopped'}, {failed} failed attempt(s)",
+                handled=f"sent again under the same key; delivered on attempt {failed + 1}, exactly once")
+        step(run_key, case_id, f"{what} delivered on attempt {failed + 1}", "the bank has it exactly once",
+             reasons=[f"Earlier attempts got no answer ({row['error']})." if failed else "The request was written but not sent when the service stopped.",
+                      "The same request was sent again under the same key: had an earlier attempt reached the bank, "
+                      "the bank would have returned that action instead of starting a second one."],
+             evidence=body.get("evidence") or [], basis=body.get("basis"), banks=[bank] if bank else None, detail={"body": body})
+        return True
+
+
+async def reconcile(run_key: str) -> list[str]:
+    """Read from the city every started action whose result is overdue, and apply it. Returns the cases to advance."""
+    cases: list[str] = []
+    try:
+        now, run_id, spm = datetime.fromisoformat(city_now(run_key)), engine._run_id(run_key), _spm(run_key)
+        for row in db.rows("SELECT * FROM actions WHERE run_key=? AND status='SENT' AND action_id IS NOT NULL AND ready_at IS NOT NULL", (run_key,)):
+            try:
+                late = (now - datetime.fromisoformat(row["ready_at"])).total_seconds() / 60
+            except (TypeError, ValueError):
+                continue
+            key = "result:" + row["idem"]
+            if late < GRACE_MINUTES or time.time() < _not_before.get(key, 0):
+                continue
+            _not_before[key] = time.time() + 3 * spm      # look again at most every 3 city minutes
+            try:
+                found = await city.action(run_id, row["action_id"])
+            except CityError:
+                continue
+            if found.get("result") is None:
+                continue
+            case_id = await engine.apply_result(run_key, row["action_id"], found["result"])
+            failure(run_key, row["case_id"], None, "result event was not applied", f"{row['type']} {row['action_id']}, {late:.0f} city minutes late",
+                    handled="result read from the city and applied to the case")
+            if case_id:
+                cases.append(case_id)
+    except Exception:  # noqa: BLE001
+        log.exception("reconcile %s", run_key)
+    return list(dict.fromkeys(cases))

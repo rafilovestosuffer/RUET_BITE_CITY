@@ -37,10 +37,21 @@ export function overview(page) {
       strip([[count(o.totals.cases), "cases", "#/admin/cases"], [count(open.length), "open"], [count(high), "high priority"], [`${o.banks.filter(b => b.status === "ACTIVE").length} of ${o.banks.length}`, "bank portals open", "#/admin/banks"], [count(waiting.length), "officers waiting", "#/admin/banks"],
         [count(o.events.c), `city events, ${count(o.events.waiting)} in progress`, "#/admin/activity"], [usd(o.llm.cost), `LLM cost, ${count(o.llm.calls)} calls`, "#/admin/cost"]]),
       needs.length ? panel("Needs the admin", h("ul", { class: "needs" }, needs)) : null,
+      resiliencePanel(o.resilience),
       panel("Latest cases", caseTable([...cases].sort((x, y) => (y.status === "OPEN") - (x.status === "OPEN") || (y.opened_at > x.opened_at ? 1 : -1)).slice(0, 6), ["name", "priority", "status", "about", "banks", "money"], { none: ["No cases yet", "A case appears when a customer's message needs one."] })),
       h("div", { class: "trio" }, panel("Cases opened per hour", hourChart(cases)), panel("Where cases stand", rankBars(statusRows(cases))), panel("Cases by bank", rankBars(bankRows(cases)), h("p", { class: "foot" }, "A case that crosses banks counts at each of them."))),
       h("div", { class: "duo" }, panel("Latest activity", stepList(a.steps.slice(0, 7))), panel("Open cases by priority", rankBars(priorityRows(cases), count, "No open cases."), closed.length ? h("p", { class: "foot" }, `${closed.length} of ${cases.length} cases are closed.`) : null)));
   });
+}
+/** What failed and was absorbed: a bank that did not answer, a repeated or missed event, a restart, a model outage. */
+function resiliencePanel(r) {
+  if (!r) return null;
+  const seen = r.groups.filter(g => g.count), wait = r.freeze_wait || {};
+  return panel("When things went wrong",
+    strip([[count(r.total), "failures on record", "#/admin/activity"], ...seen.slice(0, 5).map(g => [count(g.count), g.label.toLowerCase(), "#/admin/activity"]),
+      wait.median_minutes != null ? [`${wait.median_minutes} min`, `from message to first freeze request (median of ${count(wait.cases)} cases, city minutes)`] : null]),
+    h("p", { class: "foot" }, r.started_at ? `The backend last started ${ago(r.started_at)} (start number ${count(r.starts)}). ` : "",
+      "Every failure is kept with what the service did about it: open Activity and failures, then Failures."));
 }
 const stepList = steps => steps.length ? h("ul", { class: "steps" }, steps.map(s => h("li", {}, h("time", {}, clock(s.at_city)), h("span", {}, plain(s.step), s.case_id ? h("a", { href: caseHref(s) }, `Case ${s.case_id}`) : null), bankTags(s.banks)))) : empty("No activity yet");
 
@@ -87,7 +98,8 @@ export function activity(page, state) {
       { label: "City time", latest: true, cell: x => clock(x.at_city), sort: x => x.at_city || "" }, { label: "Case", cell: x => x.case_id ? h("a", { href: caseHref(x) }, x.case_id) : x.message_id || "–", sort: x => x.case_id || "" }, { label: "Who", cell: x => x.actor === "system" ? "The service" : BANKS[x.actor] || "Bank", sort: x => x.actor },
       { label: "What was done", wide: true, cell: x => plain(x.step) }, { label: "Result", wide: true, cell: x => sentence(x.result).slice(0, 120) || "–" }, { label: "Banks", cell: x => bankTags(x.banks) }] })],
     ["failures", `Failures (${fails.length})`, () => dataTable({ state: state.t2 ||= {}, size: 15, rows: fails, none: ["Nothing has failed"], columns: [
-      { label: "When", latest: true, cell: x => ago(x.at), sort: x => x.at }, { label: "Case", cell: x => x.case_id ? h("a", { href: caseHref(x) }, x.case_id) : "–", sort: x => x.case_id || "" }, { label: "Bank", cell: x => BANKS[x.bank] || "–", sort: x => x.bank || "" }, { label: "What failed", cell: x => sentence(x.what) }, { label: "Detail", wide: true, cell: x => sentence(x.detail) }] })]], state, "Activity"));
+      { label: "When", latest: true, cell: x => ago(x.at), sort: x => x.at }, { label: "Case", cell: x => x.case_id ? h("a", { href: caseHref(x) }, x.case_id) : "–", sort: x => x.case_id || "" }, { label: "Bank", cell: x => BANKS[x.bank] || "–", sort: x => x.bank || "" }, { label: "What failed", cell: x => sentence(x.what) }, { label: "Detail", wide: true, cell: x => sentence(x.detail) },
+      { label: "What the service did", wide: true, cell: x => x.handled ? sentence(x.handled) : "–" }] })]], state, "Activity"));
   };
   fill(page.root, heading("Activity and failures", "The latest 150 steps across all banks, and everything that went wrong."),
     filterBar({ state, search: "Search case or step", changed: draw, date: "City date", selects: [{ key: "bank", label: "Any bank", options: Object.entries(BANKS) }, { key: "who", label: "Done by anyone", options: [["system", "The service"], ["bank", "A bank"]] }] }), h("section", { class: "panel tabbed" }, body));

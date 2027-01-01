@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS corrections (
   id SERIAL_KEY, bank TEXT, run_key TEXT, case_id TEXT, step_id INTEGER,
   decision TEXT, pattern TEXT, reason_code TEXT, note TEXT, officer TEXT, at REAL);
 CREATE TABLE IF NOT EXISTS failures (
-  id SERIAL_KEY, run_key TEXT, case_id TEXT, bank TEXT, what TEXT, detail TEXT, at REAL);
+  id SERIAL_KEY, run_key TEXT, case_id TEXT, bank TEXT, what TEXT, detail TEXT, at REAL, handled TEXT);
 CREATE INDEX IF NOT EXISTS ix_steps_case ON case_steps (run_key, case_id, id);
 CREATE INDEX IF NOT EXISTS ix_events_status ON events (status);
 CREATE INDEX IF NOT EXISTS ix_actions_aid ON actions (run_key, action_id);
@@ -108,6 +108,7 @@ def init() -> None:
             with _pool.connection() as c:
                 for statement in _schema():
                     c.execute(statement)
+                c.execute("ALTER TABLE failures ADD COLUMN IF NOT EXISTS handled TEXT")   # databases made before this column
         elif not IS_POSTGRES and _sqlite is None:
             DB_PATH.parent.mkdir(parents=True, exist_ok=True)
             _sqlite = sqlite3.connect(DB_PATH, check_same_thread=False, isolation_level=None)
@@ -117,6 +118,8 @@ def init() -> None:
             _sqlite.execute("PRAGMA busy_timeout=5000")
             for statement in _schema():
                 _sqlite.execute(statement)
+            if "handled" not in {r["name"] for r in _sqlite.execute("PRAGMA table_info(failures)")}:
+                _sqlite.execute("ALTER TABLE failures ADD COLUMN handled TEXT")
 
 
 def conn() -> None:
