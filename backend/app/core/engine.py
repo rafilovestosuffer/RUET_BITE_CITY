@@ -325,8 +325,8 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     elif h.hop == 1:
         decision, why = "WATCH", ["The caller has not yet said how the money left, and the account shows no warning sign; we ask before freezing."]
     else:
-        decision, why = "WATCH", ["A later account needs two warning signs before its money is frozen (one sign proves nothing, City Notice 3)."]
-                                 + judged["suspicious"]
+        decision = "WATCH"
+        why = ["A later account needs two warning signs before its money is frozen (one sign proves nothing, City Notice 3)."] + judged["suspicious"]
     pattern = f"{decision}|{h.bank}|{(kind or '?').upper()}|{judged['verdict']}"
     fix = db.row("SELECT * FROM corrections WHERE bank=? AND pattern=? ORDER BY id DESC LIMIT 1", (h.bank, pattern))
     if fix and not (fix["run_key"] == run_key and fix["case_id"] == case_id):
