@@ -22,3 +22,13 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   impossible, accepting that we cannot compare phone numbers across accounts.
 - D07 09:30 (provisional) Raw sqlite3 with a thin `store/db.py` instead of SQLAlchemy (plan said SQLAlchemy): less
   code to explain in 6 hours; Postgres move would need a port of that one module.
+- D08 09:40 (locked, Rafi's decision: "we use PostgreSQL") Storage moved to PostgreSQL (psycopg pool) in `store/db.py`; SQLite stays
+  only as the no-URL fallback for unit tests. Supersedes D04 and D07. SQL is written in the subset both accept.
+- D09 09:50 (locked) After an outside review of the plan: the first receiving account is frozen on a real transfer + a theft story +
+  no honest-receiver signs; every later account needs two warning signs ("came straight from a suspect account" counts as one).
+  Closing sweep moved to 9 / 4 / 1.5 city minutes before the end. Evidence: D6 (R-13) and D8 (R-19) records.
+- D10 09:55 (locked) Sibling transfers: when the owner says more was taken than the named transfer (a larger total, or "twice"),
+  other transfers out within 30 minutes to never-paid receivers are added only if they make the caller's total or count exact.
+  Evidence: D8 (2 x 25,000) and D9 (20,000 + 22,000 + 18,000 = 60,000) in the Test Runner.
+- D11 10:02 (locked) Release requests from a login that does not own the account go through the full check of City Notice 2:
+  one-time code + recent activity; a SIM change within 72 hours makes the code worthless.

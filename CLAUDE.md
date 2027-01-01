@@ -26,7 +26,7 @@ recorded reasons, both panels, reliability, cost, and a live presentation.
 - Backend: `cd backend; ..\.venv\Scripts\python.exe -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 9000`
 - Test Runner team URL: `http://host.docker.internal:9000/events`. Key in `.env` (`CITY_URL`, `CITY_KEY`), never committed.
 - One problem: `.venv\Scripts\python.exe -X utf8 tools\run_problem.py D1 --spm 2` (D1-D12, test-1..test-8).
-- Data: SQLite at `data/goldenhour.db` (WAL). Documents in `data/documents` (not committed).
+- Data: PostgreSQL via `DATABASE_URL` (local container `gh-pg`, port 5433); SQLite only when no URL is set (unit tests). Documents in `data/documents` (not committed).
 
 ## Rules of the event that bind the code
 Runner only through its API and dashboard (never open the image). Nothing tied to one problem, person or account.

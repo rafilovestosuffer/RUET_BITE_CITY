@@ -1,27 +1,35 @@
-# HANDOFF (updated 2027-01-01 09:36 Asia/Dhaka)
+# HANDOFF (updated 2027-01-01 10:05 Asia/Dhaka)
 
 ## Current focus
-Get every single case D1-D12 and test-1..test-8 handled correctly, then both panels, then deploy.
-Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-transient-marshmallow.md`.
+Deploy (needs Rafi's Railway project), run test-3..test-8 clean at 9 s per city minute, polish both panels, final docs.
+Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-transient-marshmallow.md`. Hard stop 16:00.
 
-## Verified
-- D1 (theft, NEON, 20,000 Tk, Banglish) ran end to end at 2 s per city minute: case opened, traced, frozen
-  PERMANENT under NB-M03, closed RECOVERED; 3 LLM calls, 0.0015 USD. Evidence: run R-1 in `data/goldenhour.db`.
-- 97 rule cards built (`backend/prepared/rule_cards.json`); the fraud-relevant ones were checked by hand against
-  the documents (BC-M04, DW-C11, DW-M02, NB-M03, NB-C14, OH-M05, OH-C07, SK-M01; FC-02 has no force).
+## Verified (records in the local Postgres, printed by `tools/run_problem.py <RUN> --report`)
+- D1-D12 all end with a defensible outcome at 2 s per city minute: D1, D2, D4 RECOVERED; D3 REJECTED (false claim against a
+  9-year-old business the caller had paid before); D5 RELEASED (tutor's pay frozen in an earlier shift); D6 RECOVERED 85,000
+  across 3 banks, relative's message joined to the case, NEON temporary freeze renewed then confirmed with the police report;
+  D7 RECOVERED 130,000 after ESCALATE + the mule's release request REFUSED; D8 RECOVERED 50,000 (second transfer found in the
+  victim's records); D9 PARTIAL 43,547 of 60,000 (16,308 cashed out) + release REFUSED; D10 RELEASE_REFUSED; D11 details of a
+  wife's account refused; D12 RECOVERED and re-confirmed after RULE_CHANGE (DW-C11 -> DW-C12).
+- test-1, test-2: all four cases closed correctly.
+- Restart in the middle of a run: events caught up from the inbox, no duplicate action (after the fix of 09:48).
+- 6 unit tests pass (`backend/tests/test_core.py`). Both panels work on Postgres; officer scoping checked in the browser.
 
 ## Not yet done / unverified
-- D2-D12, test-1..test-8. Release flow, rule change, approval, bank-down paths are written but untested.
-- Admin panel and bank portal (API + React): not started.
-- Deployment (Railway + volume), Evaluator switch in admin settings: not started.
-- docs: DECISIONS.md, LIMITS.md, architecture.md, RUNBOOK.md: not started.
+- Deployment on Railway (Dockerfile, railway.json, docs/RUNBOOK.md are ready). Evaluator URL/key arrive by email.
+- test-3..test-8 on the latest code; a full run at 9 s per city minute; the identity-check path (written 10:02, untested).
+- Officer corrections end to end in the UI; notices used in answers (no question case seen yet in D1-D12).
+- Ordinary-question and spam paths have not been exercised by any D-case.
 
 ## In flight
-- Backend runs locally on port 9000 (uvicorn, background task of the Claude session).
+- Local backend on port 9000 (`tools/restart_backend.sh`), local Postgres container `gh-pg` on 127.0.0.1:5433.
+- Batch `data/batch.sh` playing test-3..test-6, D11, D3; records land in `data/runs/*.txt`.
 
 ## Needs Rafi
-- OpenRouter key has about 3.3 USD left of 5: top up before the evaluation run.
-- Railway account and project (or say which host to use).
+- Railway: project from the GitHub repo + PostgreSQL + variables (see docs/RUNBOOK.md); send the domain.
+- OpenRouter key had about 3.3 USD left at 09:18: top up before the evaluation.
+- Logins for the submission form are in `data/logins.txt` (not committed); set the same values as Railway variables.
 
 ## Log
-- 2027-01-01 09:36: plan approved; API and documents read; skeleton + engine written; D1 passes.
+- 09:36 skeleton + engine, D1 passes. 09:45 Postgres, panels API. 09:50 front end. 09:57 review fixes, sibling transfers.
+- 10:03 identity check; test-1 and test-2 pass.
