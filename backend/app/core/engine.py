@@ -518,6 +518,18 @@ def _similar_correction(bank: str, pattern: str, signs: list[str], run_key: str,
     return nearest      # the newest correction of the same kind about a different situation: it is named in the record, not applied
 
 
+def _requests_refused(case: dict, account: str) -> int:
+    """Freeze requests on an account that the bank refused or that could never be made.
+
+    The limit on asking again counts these, not every request sent: a large amount split into many parts, or a
+    temporary freeze renewed several times, must not use up the retries that a refused request needs.
+    """
+    found = db.rows("SELECT body, status, result FROM actions WHERE run_key=? AND case_id=? AND type='REQUEST_FREEZE'",
+                    (case["run_key"], case["case_id"]))
+    return sum(1 for a in found if db.loads(a["body"], {}).get("account_id") == account
+               and (a["status"] == "FAILED" or db.loads(a["result"], {}).get("status") not in (None, "ACCEPTED")))
+
+
 def _requests_sent(case: dict, account: str) -> int:
     found = db.rows("SELECT body FROM actions WHERE run_key=? AND case_id=? AND type='REQUEST_FREEZE'", (case["run_key"], case["case_id"]))
     return sum(1 for a in found if db.loads(a["body"], {}).get("account_id") == account)
@@ -654,8 +666,8 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     sent_before = _requests_sent(case, h.account_id)
     if (plan.single_request or "DUPLICATE_REQUEST" in memo["lessons"]) and sent_before:
         return memo  # this bank takes one request per account per case: nothing more to send
-    if sent_before >= 4:
-        return memo
+    if _requests_refused(case, h.account_id) >= 3:
+        return memo  # refused three times even after learning from each reason: stop asking this bank
     if not plan.ready:
         if STATEMENT in plan.missing:
             await ask(case, "HOW_IT_HAPPENED", f"{plan.doc_id} needs the caller's statement for a freeze at {h.bank}.")

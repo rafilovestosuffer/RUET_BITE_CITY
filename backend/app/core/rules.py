@@ -46,7 +46,12 @@ def unread_card(doc_id: str) -> dict:
 
 
 _BN_DIGITS = str.maketrans("০১২৩৪৫৬৭৮৯", "0123456789")
-_AMOUNT = r"(\d[\d,]{2,})\s*(?:tk|taka|bdt|টাকা)"
+_CURRENCY = r"(?:tk|taka|bdt|টাকা)"
+_UNITS = {"thousand": 1_000, "হাজার": 1_000, "lakh": 100_000, "lac": 100_000, "লাখ": 100_000, "লক্ষ": 100_000,
+          "crore": 10_000_000, "কোটি": 10_000_000}
+# "50,000 tk" and "১,০০,০০০ টাকা", or a number with a unit: "২৫ হাজার টাকা", "1.5 lakh", "1 crore" (the currency may be left out)
+_AMOUNT = (r"(?:(\d+(?:\.\d+)?)\s*(thousands?|হাজার|lakhs?|lacs?|লাখ|লক্ষ|crores?|কোটি)\s*" + _CURRENCY + r"?"
+           r"|(\d[\d,]{2,})\s*" + _CURRENCY + r")")
 _FREEZE_WORD = r"freez|ফ্রিজ"
 _TRACE_WORD = r"\btrace\b|ট্রেস"
 _NO_TRACE = r"no trace|without (?:a |any )?trace|trace (?:is )?not (?:needed|required)|trace ছাড়া|trace লাগবে না"
@@ -60,7 +65,10 @@ _DOC_ID = r"\b([a-z]{2}-[a-z]\d{2})\b"
 
 
 def _number(match: re.Match) -> int:
-    return int(match.group(1).replace(",", ""))
+    """The amount in Taka of an `_AMOUNT` match, with its unit (thousand, lakh, crore) applied."""
+    if match.group(1):
+        return round(float(match.group(1)) * _UNITS[match.group(2).rstrip("s")])
+    return int(match.group(3).replace(",", ""))
 
 
 def _points(text: str) -> list[tuple[str, str]]:

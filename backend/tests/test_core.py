@@ -488,3 +488,31 @@ def test_a_stalled_case_does_not_keep_another_customers_case_from_opening():
 
     asyncio.run(play())
     assert opened == ["M-1", "M-2"]
+
+
+def test_amounts_written_with_a_unit_are_read_by_patterns():
+    doc = {"id": "DW-C20", "title": "Circular 20"}
+    english = rules.read_by_patterns(doc, "Freeze requests need a trace. At most 1.5 lakh taka per request; send separate requests for more.", None)
+    assert english["freeze"]["max_per_request"] == 150_000
+    bangla = rules.read_by_patterns(doc, "ফ্রিজের অনুরোধে ট্রেস লাগবে। ২৫ হাজার টাকার বেশি হলে জিডি কপি লাগবে।", None)
+    assert bangla["freeze"]["police_report_above"] == 25_000
+    plain = rules.read_by_patterns(doc, "Freeze requests need a trace. At most 50,000 Tk per request; send separate requests for more.", None)
+    assert plain["freeze"]["max_per_request"] == 50_000
+
+
+def test_many_parts_of_one_large_freeze_do_not_use_up_the_retries():
+    from app.core.engine import _requests_refused
+    from app.store import db
+    case = {"run_key": "t:R-9:1", "case_id": "K-1"}
+    for i in range(40):     # 20 lakh split into 40 accepted parts of 50,000
+        db.run("INSERT INTO actions (idem, run_key, case_id, type, body, status, result, created) VALUES (?,?,?,?,?,?,?,0)",
+               (f"part{i}", "t:R-9:1", "K-1", "REQUEST_FREEZE", db.dumps({"account_id": "DW-1", "amount": 50_000}), "DONE",
+                db.dumps({"status": "ACCEPTED"})))
+    assert _requests_refused(case, "DW-1") == 0
+    db.run("INSERT INTO actions (idem, run_key, case_id, type, body, status, result, created) VALUES (?,?,?,?,?,?,?,0)",
+           ("part40", "t:R-9:1", "K-1", "REQUEST_FREEZE", db.dumps({"account_id": "DW-1", "amount": 50_000}), "DONE",
+            db.dumps({"status": "REJECTED", "reason": "WRONG_CHANNEL"})))
+    db.run("INSERT INTO actions (idem, run_key, case_id, type, body, status, created) VALUES (?,?,?,?,?,?,0)",
+           ("part41", "t:R-9:1", "K-1", "REQUEST_FREEZE", db.dumps({"account_id": "DW-1", "amount": 50_000}), "FAILED"))
+    assert _requests_refused(case, "DW-1") == 2
+    assert _requests_refused(case, "DW-2") == 0
