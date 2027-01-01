@@ -604,9 +604,10 @@ async def housekeeping() -> None:
     while True:
         await asyncio.sleep(1.0)
         try:
-            for run in db.rows("SELECT run_key FROM runs WHERE status<>'ENDED'"):     # also while the banks are still joining
+            tag = city_tag()        # only runs of the city we are connected to: another city (Test Runner, Evaluator) has runs of the same numbers
+            for run in db.rows("SELECT run_key FROM runs WHERE status<>'ENDED' AND city=?", (tag,)):     # also while the banks are still joining
                 _retry_failed_events(run["run_key"])
-            for run in db.rows("SELECT * FROM runs WHERE status='RUNNING'"):
+            for run in db.rows("SELECT * FROM runs WHERE status='RUNNING' AND city=?", (tag,)):
                 run_key, left = run["run_key"], engine.minutes_left(run["run_key"])
                 spawn(_deliver(run_key))      # its own task: a bank that is down must never delay the closing sweep
                 if time.time() - _last_minute.get(run_key, 0) >= max(2.0, run["spm"] or 9):     # once a city minute
@@ -723,6 +724,6 @@ async def recover() -> None:
         card = db.loads((kept or {}).get("card"), {})
         if card.get("unread") or card.get("read_by") == "patterns":      # the task that was to read it again ended with the old process
             spawn(_read_rule_again(e["run_key"], event))
-    for e in db.rows("SELECT run_key, n FROM events WHERE status IN ('new','working') ORDER BY run_key, n"):
+    for e in db.rows("SELECT e.run_key, e.n FROM events e JOIN runs r USING (run_key) WHERE e.status IN ('new','working') AND r.city=? ORDER BY e.run_key, e.n", (tag,)):
         db.run("UPDATE events SET status='new' WHERE run_key=? AND n=?", (e["run_key"], e["n"]))
         spawn(handle(e["run_key"], e["n"]))

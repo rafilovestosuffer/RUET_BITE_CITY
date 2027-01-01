@@ -303,6 +303,18 @@ def test_every_event_twice_late_or_lost_and_three_restarts():
     assert n.frozen() == sum(n.stolen.values())
 
 
+def test_an_unfinished_run_of_another_city_is_left_alone():
+    """The service is switched from the Test Runner to the Evaluator while an old run never ended: both cities have a run of the same number."""
+    n = night()
+    victim, mule, ref = victim_and_thief(n, 15_000)
+    report(n, victim, 15_000, ref)
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, status, starts_at, ends_at, spm, last_n, first_seen) VALUES (?,?,?,?,?,?,?,?,?,?)",
+           (f"old:{n.run_id}:1", "old", n.run_id, 1, "RUNNING", n.stamp(0), n.stamp(75), 9, 0, 0))
+    clean(n)
+    assert not db.rows("SELECT n FROM events WHERE run_key=?", (f"old:{n.run_id}:1",)) and n.frozen(mule) == 15_000
+    db.run("UPDATE runs SET status='ENDED' WHERE city='old'")
+
+
 # ---- random nights ---------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("faults", [False, True])

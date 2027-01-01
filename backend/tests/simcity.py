@@ -545,7 +545,7 @@ class Night:
         client.city._http, time.time, time.monotonic, gateway.OPENROUTER_API_KEY = self, lambda: EPOCH + loop.time(), loop.time, ""
         try:
             loop.run_until_complete(self._play())
-            self.run_key = db.row("SELECT run_key FROM runs WHERE run_id=? ORDER BY gen DESC LIMIT 1", (self.run_id,))["run_key"]
+            self.run_key = db.row("SELECT run_key FROM runs WHERE run_id=? AND city=? ORDER BY gen DESC LIMIT 1", (self.run_id, client.city_tag()))["run_key"]
         finally:
             client.city._http, time.time, time.monotonic, gateway.OPENROUTER_API_KEY = kept
             with contextlib.suppress(Exception):
