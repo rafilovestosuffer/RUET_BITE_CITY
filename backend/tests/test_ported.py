@@ -181,6 +181,41 @@ def test_a_correction_is_used_only_for_an_account_with_similar_signs():
     assert engine._similar_correction("DOEL", pattern, ["DEALT_ONCE", "NEW_ACCOUNT"], run_key, "K-2") is None                         # never another bank
 
 
+def test_a_correction_changes_the_next_similar_decision_end_to_end_and_old_records_do_not_break_it():
+    """Through the real decision function: the step stores the sign names, an officer's correction on it turns the next
+    similar freeze into a watch, and a step written by the first version (a count where the names belong) is still read."""
+    from app.core.records import load_case
+    from app.core.trace import Holding
+
+    run_key = "t:R-73:1"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, status, starts_at, ends_at, spm, first_seen) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+           (run_key, "t", "R-73", 1, "RUNNING", at(0), "2027-01-02T00:00:00+06:00", 9, 0))
+
+    def decide(case_id: str) -> dict:
+        state = {"stolen": 20000, "story": "UNAUTHORISED", "caller_owns": True, "accounts": {}, "transfers": {"TX-1": {"amount": 20000}}}
+        case = new_case(run_key, case_id, "THEFT", "BCB", "C-" + case_id, state, "")
+        held = Holding(account_id="NB-7000", bank="NEON", hop=1, inflows={"TX-1": 20000}, senders={"TX-1": "BC-1000"}, arrival=at(1),
+                       received=20000, resting=20000, available=30000,
+                       info={"type": "PERSONAL", "opened": "2026-12-20", "balance": 30000, "freezes": [], "monthly": [], "view": "FULL"},
+                       history=[move("TX-1", 1, "IN", 20000, "BC-1000", "BCB")])
+        return asyncio.run(engine._decide_and_freeze(case, held, at(10), closing=True))
+
+    first = decide("K-1")
+    assert first["decision"] == "FREEZE"
+    judged = db.row("SELECT id, detail FROM case_steps WHERE run_key=? AND case_id='K-1' ORDER BY id DESC LIMIT 1", (run_key,))
+    detail = db.loads(judged["detail"], {})
+    assert detail["signs"] == ["NEW_ACCOUNT"] and detail["pattern"] == "FREEZE|NEON|PERSONAL|UNCLEAR"       # names, never a count
+    db.insert("INSERT INTO corrections (bank, run_key, case_id, step_id, decision, pattern, reason_code, note, officer, at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+              ("NEON", run_key, "K-1", judged["id"], "FREEZE", detail["pattern"], "HONEST_RECEIVER", "a new tenant, known to the branch", "officer@neon.example", 0))
+    second = decide("K-2")
+    assert second["decision"] == "WATCH" and second.get("correction")
+    told = db.loads(db.row("SELECT reasons FROM case_steps WHERE run_key=? AND case_id='K-2' ORDER BY id DESC LIMIT 1", (run_key,))["reasons"], [])
+    assert any("Officer correction" in r and "100% of the signs" in r for r in told)
+    db.run("UPDATE case_steps SET detail=? WHERE id=?", (db.dumps({**detail, "signs": 1}), judged["id"]))     # as the first version stored it
+    assert decide("K-3")["decision"] == "WATCH"
+    assert load_case(run_key, "K-3") is not None
+
+
 # ---- four situations for the tracer ---------------------------------------------------------------------
 
 def at(minute: int) -> str:

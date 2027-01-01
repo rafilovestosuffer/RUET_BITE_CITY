@@ -450,7 +450,8 @@ def _similar_correction(bank: str, pattern: str, signs: list[str], run_key: str,
         if fix["run_key"] == run_key and fix["case_id"] == case_id:
             continue
         corrected = db.loads((db.row("SELECT detail FROM case_steps WHERE id=?", (fix["step_id"],)) or {}).get("detail"), {})
-        share = alike(signs, corrected.get("signs") or sign_codes(corrected.get("signals") or {}))
+        kept = corrected.get("signs")      # a list of sign names; rows written before 12:20 hold a count there and are read from their signals
+        share = alike(signs, kept if isinstance(kept, list) else sign_codes(corrected.get("signals") or {}))
         if share >= SIMILAR_ENOUGH:
             return {**fix, "alike": share}
     return None
@@ -502,8 +503,8 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         decision = "WATCH"
         why = ["A later account needs two warning signs before its money is frozen (one sign proves nothing, City Notice 3)."] + judged["suspicious"]
     pattern = f"{decision}|{h.bank}|{(kind or '?').upper()}|{judged['verdict']}"
-    signs = sign_codes(judged)
-    fix = _similar_correction(h.bank, pattern, signs, run_key, case_id)
+    sign_names = sign_codes(judged)
+    fix = _similar_correction(h.bank, pattern, sign_names, run_key, case_id)
     if fix:
         # bounded: a correction can stop a freeze, but it can start one only where the account itself shows a warning sign;
         # an honest-looking account with none is watched more closely instead, and every request still passes the bank-rule check
@@ -549,7 +550,7 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                  if not (decision == "FREEZE" and closing and want > 0) else "too late in the run to start a freeze",
                  reasons=why, evidence=list(h.inflows) + [h.account_id], unsure=unsure, banks=[h.bank],
                  detail={"received": h.received, "resting": h.resting, "moved": h.moved, "cash_out": h.cash_out, "signals": judged, "pattern": pattern,
-                         "signs": signs})
+                         "signs": sign_names})
         return memo
 
     have = {TRACE}
@@ -625,7 +626,7 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                             f"Rule: {plan.why}; it asks for {', '.join(n.replace('_', ' ').lower() for n in plan.needs)}."
                             + (f" Channel {plan.channel} because of the hour." if plan.channel else "")],
              evidence=evidence, basis=plan.basis, unsure=unsure, banks=[h.bank],
-             detail={"signals": judged, "pattern": pattern, "signs": signs, "plan": {"kind": plan.kind, "parts": plan.parts, "channel": plan.channel}})
+             detail={"signals": judged, "pattern": pattern, "signs": sign_names, "plan": {"kind": plan.kind, "parts": plan.parts, "channel": plan.channel}})
     return memo
 
 
