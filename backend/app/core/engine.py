@@ -367,6 +367,7 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     approval = s.get("approvals", {}).get(h.account_id)
     if approval and approval.get("amount", 0) >= want:
         have.add(APPROVAL)
+    now = city_now(run_key)   # read the clock again: the channel depends on the minute the request is sent
     plan = plan_freeze(policy, want, have, now[11:16], set(memo["lessons"]))
     own_limit = (policy.permanent or {}).get("approval_above", -1)
     if APPROVAL in plan.missing and memo.get("approval_refused") and own_limit > 0:
@@ -809,7 +810,7 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                 if reason == "BASIS_INVALID":
                     memo["barred"] = sorted(set(memo["barred"]) | {body["basis"]})
                 memo["said"] = ""
-                db.insert("INSERT INTO run_lessons (run_key, bank, basis, reason, note, at) VALUES (?,?,?,?,?,?)",
+                db.run("INSERT INTO run_lessons (run_key, bank, basis, reason, note, at) VALUES (?,?,?,?,?,?)",
                           (run_key, bank, body["basis"], reason, f"freeze of {body['amount']} on {account}", now))
                 failure(run_key, case_id, bank, "freeze rejected", reason)
                 step(run_key, case_id, f"{bank} rejected the freeze on {account}", reason,

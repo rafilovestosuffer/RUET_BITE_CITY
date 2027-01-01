@@ -29,7 +29,10 @@ def case_rows(run: str | None, bank: str | None) -> list[dict]:
     out = []
     for c in db.rows(sql + " ORDER BY urgent DESC, unsure DESC, opened_at DESC LIMIT 300", args):
         state = db.loads(c["state"], {})
-        last = db.row("SELECT step, result, reasons FROM case_steps WHERE run_key=? AND case_id=? ORDER BY id DESC LIMIT 1", (c["run_key"], c["case_id"])) or {}
+        last = db.row("SELECT step, result, reasons, banks FROM case_steps WHERE run_key=? AND case_id=? ORDER BY id DESC LIMIT 1", (c["run_key"], c["case_id"])) or {}
+        step_banks = db.loads(last.get("banks"), [])
+        if bank and step_banks and bank not in step_banks:   # the latest step belongs to another bank: reduced form
+            last = {"step": f"A step at {', '.join(step_banks)}", "reasons": db.dumps([WHY_REDUCED])}
         temp = db.row("SELECT MIN(updated) AS since, SUM(amount) AS amount FROM freezes WHERE run_key=? AND case_id=? AND kind='TEMPORARY' AND status IN ('STARTING','ACTIVE')",
                       (c["run_key"], c["case_id"]))
         nodes = state.get("map", {}).get("nodes", [])
@@ -38,7 +41,7 @@ def case_rows(run: str | None, bank: str | None) -> list[dict]:
                     "bank": c["bank"], "banks": db.loads(c["banks"], []), "stolen": c["stolen"], "frozen": c["frozen"], "escaped": c["escaped"],
                     "urgent": bool(c["urgent"]), "unsure": bool(c["unsure"]), "headline": c["headline"], "opened_at": c["opened_at"],
                     "closed_at": c["closed_at"], "at_risk": at_risk, "temporary": temp["amount"] or 0, "temporary_since": temp["since"],
-                    "last_step": last.get("step"), "top_reason": (db.loads(last.get("reasons"), []) or [""])[0],
+                    "last_step": _mask_foreign(last.get("step"), bank), "top_reason": _mask_foreign((db.loads(last.get("reasons"), []) or [""])[0], bank),
                     "linked": db.loads(c["linked"], []), "cost": case_cost(c["run_key"], c["case_id"])})
     return out
 
