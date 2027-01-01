@@ -1,8 +1,10 @@
-// One case, for both portals: where the money is, what the service did and why, and what each bank answered.
-import { h, fill, api, session, isAdmin, BANKS, taka, usd, clock, day, ago, plain, sentence, runName, caseHref } from "./core.js";
+// One case, for both portals. It reads at three depths: the outcome in one sentence, one row per account with the
+// decision and its reasons, and the full record step by step. Nothing recorded is left out; it is only ordered and folded.
+import { h, fill, api, isAdmin, BANKS, taka, usd, clock, day, ago, plain, sentence, runName, caseHref } from "./core.js";
 import { icon } from "./icons.js";
 import { btn, badge, bankTags, panel, padded, empty, facts, field, moneyBar, caseBadge, kindName, freezeBadge, freezeKind, dataTable, dialog, tabs, toast } from "./ui.js";
 import { moneyMap, nodeState } from "./moneymap.js";
+import { ordered } from "./cases.js";
 
 // ---- reading the record ------------------------------------------------------------------------------------
 /** Where a step's content comes from: a bank record or answer is verified; text read by AI is only a claim. */
@@ -11,15 +13,20 @@ const SOURCES = {
   answer: ["Bank answer", "good", "The bank itself answered this."],
   claim: ["Read by AI", "warn", "AI read a message or file. It is a claim until the bank records agree."],
   rule: ["Decided by rule", "", "Fixed code decided this from the evidence and the bank's rules. AI does not decide."],
-  other: ["Other bank", "", "This step belongs to another bank."],
+  other: ["Other bank", "", "This step belongs to another bank. You see its bank, amount and status only."],
 };
 export function sourceOf(s) {
   if (s.reduced) return "other";
   if (s.actor !== "system") return "answer";
-  if (/^(Caller's answer|Read the file|Joined a second message)/.test(s.step) || s.detail?.read) return "claim";
+  if (/^(Read the message|Caller's answer|Read the file|Joined a second message)/.test(s.step) || s.detail?.read) return "claim";
   if (/^(Looked up|Matched|Found more|Traced|The file .* matches)/.test(s.step)) return "record";
   return "rule";
 }
+/** The account a step is about, taken from its own text ("... on NB-6634", "Judged account OH-9829 (OHB)"). */
+const accountOf = s => ((s.step || "").match(/ on ((?:BC|DW|NB|OH|SK)-[^\s,.]+)|^(?:Judged|Watched) account (\S+)/) || []).slice(1).find(Boolean) || "";
+/** What kind of step it is, for the choices above the timeline. */
+const kindOf = s => s.reduced ? "other" : /^Watched account/.test(s.step) ? "watch" : s.detail?.pattern || /^(Closed the case|Opened a case|Replied|Answered)/.test(s.step) ? "decision" : sourceOf(s);
+const KINDS = [["all", "All steps"], ["decision", "Decisions"], ["answer", "Bank answers"], ["record", "Bank records"], ["claim", "Read by AI"], ["watch", "Watch reports"]];
 
 /** Requests without an answer are kept apart from freezes: the service stores a freeze only after the bank accepts it. */
 function requests(steps) {
@@ -41,28 +48,66 @@ function readCase(d) {
   for (const f of d.freezes) if (f.status === "STARTING") pending[f.account_id] = "STARTING"; else if (f.status === "ACTIVE") delete pending[f.account_id];
   const live = d.freezes.filter(f => ["STARTING", "ACTIVE", "UNDER_REVIEW"].includes(f.status));
   const judged = d.steps.filter(s => !s.reduced && s.detail?.pattern);
-  const signs = [...new Set(judged.flatMap(s => s.reasons || []).filter(r => !/^(Amount|Rule): /.test(r)))];
-  const unsure = [...new Set(d.steps.flatMap(s => s.unsure || []))];
+  const signs = [...new Set(judged.flatMap(s => s.reasons || []).filter(r => !/^(How sure|Amount|Rule): /.test(r)))];
+  // every doubt keeps the account it is about; a doubt repeated without an account (the closing step) is not listed twice
+  const doubts = [], told = new Set();
+  const doubt = (account, text) => { const k = text.toLowerCase(); if (told.has(account + "|" + k) || (!account && [...told].some(x => x.endsWith("|" + k)))) return; told.add(account + "|" + k); doubts.push([account, text]); };
+  for (const s of d.steps) for (const u of s.unsure || []) doubt(accountOf(s), u);
+  for (const n of d.map.nodes || []) for (const u of n.unsure || []) doubt(n.account, u);
   const cited = new Map();
   for (const s of d.steps) for (const e of s.evidence || []) if (e) cited.set(e, [...(cited.get(e) || []), s]);
-  return { asked, pending, signs, unsure, cited, frozen: live.reduce((t, f) => t + f.amount, 0), waiting: asked.filter(r => r.state === "REQUESTED" || r.state === "APPROVAL") };
+  return { asked, pending, signs, doubts, cited, frozen: live.reduce((t, f) => t + f.amount, 0), waiting: asked.filter(r => r.state === "REQUESTED" || r.state === "APPROVAL") };
 }
 
 // ---- parts ---------------------------------------------------------------------------------------------------
+/** The case in one sentence: why it ended as it did, or what the service is waiting for. */
+function outcome(d, r) {
+  const c = d.case, nodes = d.map.nodes || [];
+  if (c.status !== "OPEN") {
+    const closing = [...d.steps].reverse().find(s => !s.reduced && /^Closed the case/.test(s.step || ""));
+    const why = (closing?.reasons || []).slice(0, 3).map(sentence).map(x => (/[.!?]$/.test(x) ? x : x + "."));
+    return why.length ? ["Why it ended this way", why.join(" ")] : null;
+  }
+  return ["What happens next", r.waiting.length ? r.waiting.map(w => `Waiting for ${BANKS[w.bank] || w.bank} to ${w.state === "APPROVAL" ? "approve" : "answer"} a freeze of ${w.amount} Tk.`).join(" ")
+    : d.freezes.some(f => f.kind === "TEMPORARY" && f.status !== "RELEASED") ? "The service will make the temporary freeze permanent once the proof is complete."
+      : nodes.some(n => n.decision === "WATCH") ? "The service is watching the account and acts if the money moves." : "The service is waiting for the next answer."];
+}
+
+/** One row per account the money reached: what was decided, how sure, why, under which rule, on which evidence. */
+function decisions(d, r, jump, onCorrect) {
+  const last = new Map();   // account -> the latest step that judged it
+  for (const s of d.steps) if (!s.reduced && s.detail?.pattern && accountOf(s)) last.set(accountOf(s), s);
+  const rows = (d.map.nodes || []).map(n => {
+    const s = n.reduced ? null : last.get(n.account), [state, text] = nodeState(n, r.pending);
+    const sure = (s?.reasons || []).map(x => x.match(/^How sure: (\w+)(?:\s*\((.*)\))?\.?$/i)).find(Boolean);
+    const why = s ? s.reasons.filter(x => !/^(How sure|Amount|Rule): /.test(x)) : n.decision === "NO_FREEZE" ? n.honest || [] : n.signs || [];
+    const freeze = d.freezes.find(f => f.account_id === n.account && f.status !== "RELEASED") || d.freezes.find(f => f.account_id === n.account);
+    return { n, s, state, text, sure, why, freeze, rejected: r.asked.filter(w => w.account === n.account && w.state === "REJECTED") };
+  });
+  if (!rows.length) return null;
+  const word = x => x.state === "frozen" ? `Frozen ${taka(x.n.frozen)}` : x.state === "honest" ? "Not frozen: honest receiver"
+    : x.state === "risk" ? `${x.n.decision === "WATCH" ? "Watched, not frozen" : "Not frozen yet"} (${taka(x.n.resting)})` : x.text;
+  return panel("Decisions, account by account", dataTable({ size: 12, rows, caption: "Decisions, account by account", columns: [
+    { label: "Account", cell: x => h("span", { class: "two" }, h("span", {}, h("b", {}, x.n.account), " ", bankTags([x.n.bank])), h("small", {}, `received ${taka(x.n.received)}`)) },
+    { label: "Decision", cell: x => h("span", { class: "two decided" }, h("span", { class: "tags" }, badge(word(x), { frozen: "good", asked: "pending", risk: "warn", cash: "bad" }[x.state] || ""), x.state === "frozen" && x.n.freeze_kind ? freezeKind(x.n.freeze_kind) : null),
+      x.n.correction ? badge("Officer correction applied", "info") : null,
+      x.rejected.length ? h("small", {}, `First request rejected (${plain(x.rejected[0].why) || "no reason given"}), then corrected`) : null) },
+    { label: "How sure", cell: x => x.sure ? h("span", { title: sentence(x.sure[2] || "") }, badge(sentence(x.sure[1]), { high: "info", medium: "warn", low: "" }[x.sure[1].toLowerCase()] || "")) : h("span", { class: "soft" }, "–") },
+    { label: "Why", wide: true, cell: x => x.n.reduced ? h("span", { class: "soft" }, `The reasons stay with ${BANKS[x.n.bank] || x.n.bank}. You see the amount and the status.`)
+      : x.why.length ? h("ul", { class: "why" }, x.why.slice(0, 2).map(t => h("li", {}, sentence(t))), x.why.length > 2 ? h("li", { class: "soft" }, `${x.why.length - 2} more in the step`) : null) : h("span", { class: "soft" }, "–") },
+    { label: "Rule and evidence", cell: x => h("span", { class: "two" }, (x.freeze?.basis || x.s?.basis) ? h("span", { class: "rule" }, icon("scale", 13), "Rule " + (x.freeze?.basis || x.s.basis)) : h("span", { class: "soft" }, x.n.reduced ? "–" : "No rule needed"),
+      x.s ? h("small", { class: "ids" }, (x.s.evidence || []).filter(Boolean).slice(0, 4).join(", ")) : null) },
+    { label: "Record", cell: x => x.s ? h("span", { class: "row" }, btn("See the step", () => jump(x.s.id), { small: true }), onCorrect ? btn("Mark wrong", () => onCorrect(x.s), { small: true }) : null) : h("span", { class: "soft" }, "–") }] }),
+    h("p", { class: "foot" }, "One row per account the reported money reached. The service freezes an amount, never a whole account. Each row is the latest decision; the timeline below keeps every step."));
+}
+
 function summary(d, r) {
-  const c = d.case, nodes = (d.map.nodes || []), last = d.steps.at(-1);
+  const c = d.case;
   const claims = d.steps.filter(s => sourceOf(s) === "claim").length, proven = d.steps.filter(s => ["record", "answer"].includes(sourceOf(s))).length;
-  const next = c.status !== "OPEN" ? sentence((last?.reasons || [])[0] || "The case is closed.")
-    : r.waiting.length ? r.waiting.map(w => `Waiting for ${BANKS[w.bank] || w.bank} to ${w.state === "APPROVAL" ? "approve" : "answer"} a freeze of ${w.amount} Tk.`).join(" ")
-      : d.freezes.some(f => f.kind === "TEMPORARY" && f.status !== "RELEASED") ? "The service will make the temporary freeze permanent once the proof is complete."
-        : nodes.some(n => n.decision === "WATCH") ? "The service is watching the account and acts if the money moves." : "The service is waiting for the next answer.";
-  return panel("Case summary", h("div", { class: "pad summary" },
-    h("h3", {}, "What happened"), h("p", {}, c.headline || "The service has not written a headline yet."),
-    r.signs.length ? [h("h3", {}, c.kind === "RELEASE" ? "What the service weighed" : "What it noticed about the accounts"), h("ul", {}, r.signs.slice(0, 5).map(x => h("li", {}, sentence(x))))] : null,
-    nodes.length ? [h("h3", {}, "Connected accounts"), h("ul", { class: "accts" }, nodes.map(n => { const [k, t] = nodeState(n, r.pending); return h("li", {}, h("i", { class: "dot " + k }), h("b", {}, n.account), h("span", {}, t)); }))] : null,
+  return panel("How far it can be trusted", h("div", { class: "pad summary" },
     h("h3", {}, "Proven and claimed"), h("p", {}, `${proven} ${proven === 1 ? "step rests" : "steps rest"} on bank records or bank answers. ${claims ? `${claims} ${claims === 1 ? "is" : "are"} a claim read by AI from a message or file.` : "No step rests on a claim alone."}`),
-    r.unsure.length ? h("div", { class: "note warn" }, h("b", {}, "Unsure about"), h("ul", {}, r.unsure.map(u => h("li", {}, sentence(u))))) : null,
-    h("h3", {}, c.status === "OPEN" ? "What happens next" : "Why it was closed"), h("p", {}, next)));
+    r.doubts.length ? h("div", { class: "note warn" }, h("b", {}, "Unsure about"), h("ul", {}, r.doubts.map(([a, u]) => h("li", {}, a ? h("b", {}, a + ": ") : null, a ? plain(u) : sentence(u))))) : h("p", { class: "soft" }, "The service recorded no doubt in this case."),
+    !(d.map.nodes || []).length && r.signs.length ? [h("h3", {}, c.kind === "RELEASE" ? "What the service weighed" : "What it noticed"), h("ul", {}, r.signs.slice(0, 5).map(x => h("li", {}, sentence(x))))] : null));
 }
 
 function actions(d, r) {
@@ -75,17 +120,45 @@ function actions(d, r) {
     h("p", { class: "foot" }, "The service sends these requests itself under each bank's rules. Approval is the bank's own, and a request counts as a freeze only after the bank accepts it."));
 }
 
-function timeline(steps, onCorrect) {
-  return h("ol", { class: "timeline" }, steps.map(s => {
-    const src = sourceOf(s), [name, tone, why] = SOURCES[src];
-    return h("li", { class: "from-" + src }, h("time", {}, clock(s.at)), h("div", {},
+/** The full record in order. Choices above it narrow it to one kind of step; a run of other banks' steps folds into one line. */
+function timeline(steps, onCorrect, state) {
+  state.unfolded ||= new Set(); state.more ||= new Set(); state.born ||= {};
+  if (state.base == null) state.base = Math.max(0, ...steps.map(s => s.id));
+  for (const s of steps) if (s.id > state.base && !state.born[s.id]) state.born[s.id] = Date.now();   // arrived while the page was open
+  const list = h("ol", { class: "timeline" }), bar = h("div", { class: "chips", role: "group", "aria-label": "Steps to show" });
+  const row = s => {
+    const src = sourceOf(s), [name, tone, why] = SOURCES[src], reasons = s.reduced ? [] : s.reasons || [], all = state.more.has(s.id), shown = reasons.length > 4 && !all ? 3 : reasons.length;
+    return h("li", { id: "step-" + s.id, class: "from-" + src + (Date.now() - (state.born[s.id] || 0) < 15000 ? " new" : "") }, h("time", {}, clock(s.at)), h("div", {},
       h("div", { class: "what" }, h("b", {}, plain(s.step)), h("span", { title: why }, badge(s.actor !== "system" && BANKS[s.actor] ? `${s.actor} answered` : name, tone))),
       s.result ? h("p", {}, sentence(s.result)) : null,
-      (s.reasons || []).length ? h("ul", {}, s.reasons.slice(0, 6).map(r => h("li", {}, sentence(r)))) : null,
+      reasons.length ? h("ul", {}, reasons.slice(0, shown).map(r => h("li", {}, sentence(r)))) : null,
+      reasons.length > 4 ? h("button", { type: "button", class: "linkish", "aria-expanded": String(all), onclick: () => { all ? state.more.delete(s.id) : state.more.add(s.id); draw(); } }, all ? "Show fewer reasons" : `Show ${reasons.length - shown} more reasons`) : null,
       (s.unsure || []).length ? h("p", { class: "unsure" }, icon("circle-alert", 15), "Unsure about: " + plain(s.unsure.join("; "))) : null,
       h("div", { class: "refs" }, s.basis ? h("span", { class: "rule" }, icon("scale", 13), "Rule " + s.basis) : null, (s.evidence || []).filter(Boolean).length ? h("span", {}, "Evidence: " + s.evidence.filter(Boolean).join(", ")) : null, !s.reduced ? bankTags(s.banks) : null,
         onCorrect && s.detail?.pattern ? btn("Mark this decision wrong", () => onCorrect(s), { small: true }) : null)));
-  }));
+  };
+  const fold = group => {
+    const open = state.unfolded.has(group[0].id), names = [...new Set(group.flatMap(s => s.banks || []))].map(b => BANKS[b] || b), tally = new Map();
+    for (const s of group) tally.set(s.result || "recorded", (tally.get(s.result || "recorded") || 0) + 1);
+    return h("li", { class: "from-other fold" }, h("time", {}, clock(group[0].at)), h("div", {}, h("div", { class: "what" }, h("b", {}, `${group.length} steps at ${names.join(", ")}`), h("span", { title: SOURCES.other[2] }, badge("Other banks"))),
+      h("p", {}, [...tally].map(([k, n]) => `${n} ${plain(k)}`).join(", ") + ". These steps belong to other banks: you see the bank, the amount and the status only."),
+      h("button", { type: "button", class: "linkish", "aria-expanded": String(open), onclick: () => { open ? state.unfolded.delete(group[0].id) : state.unfolded.add(group[0].id); draw(); } }, open ? "Hide these steps" : "Show these steps")));
+  };
+  const draw = () => {
+    const show = KINDS.some(([k]) => k === state.show) ? state.show : "all", rows = [];
+    if (show !== "all") steps.filter(s => kindOf(s) === show).forEach(s => rows.push(row(s)));
+    else for (let i = 0; i < steps.length; i++) {
+      let j = i; while (steps[i].reduced && j + 1 < steps.length && steps[j + 1].reduced) j++;
+      const group = steps.slice(i, j + 1);
+      if (group.length >= 3) rows.push(fold(group));
+      if (group.length < 3 || state.unfolded.has(group[0].id)) group.forEach(s => rows.push(row(s)));
+      i = j;
+    }
+    fill(list, rows.length ? rows : h("li", { class: "soft" }, "No step of this kind in the case."));
+    fill(bar, KINDS.map(([k, text]) => { const n = k === "all" ? steps.length : steps.filter(s => kindOf(s) === k).length; return n || k === show ? h("button", { type: "button", class: "chip", "aria-pressed": String(k === show), onclick: () => { state.show = k; draw(); } }, `${text} (${n})`) : null; }));
+  };
+  draw();
+  return h("div", {}, bar, list);
 }
 
 function evidence(d, r, state) {
@@ -130,27 +203,45 @@ async function correct(step, c, reload) {
 
 // ---- page --------------------------------------------------------------------------------------------------------
 export function caseView(page, runKey, caseId) {
-  const officer = !isAdmin(), base = officer ? "/portal/cases" : "/admin/cases", state = {};
+  const officer = !isAdmin(), base = officer ? "/portal/cases" : "/admin/cases", state = {}, home = officer ? "#/portal/cases" : "#/admin/cases";
+  // previous and next case of the same run, in the order of the case list, so a run can be read case by case
+  const nav = h("div", { class: "row casenav" });
+  api(`${base}?run=${encodeURIComponent(runKey)}`).then(list => {
+    const all = ordered(list), i = all.findIndex(x => x.case_id === caseId);
+    if (i < 0 || !page.alive) return;
+    const go = (c, text) => c ? h("a", { class: "btn small", href: caseHref(c) }, text) : h("button", { type: "button", class: "btn small", disabled: true }, text);
+    fill(nav, h("span", { class: "soft" }, `Case ${i + 1} of ${all.length} in ${runName(runKey)}`), go(all[i - 1], "Previous case"), go(all[i + 1], "Next case"));
+  }).catch(() => {});
+  /** Open the timeline on every step and bring one step into view. */
+  const jump = id => {
+    state.show = "all"; document.getElementById("tab-timeline")?.click();
+    const li = document.getElementById("step-" + id); if (!li) return;
+    li.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    li.classList.add("mark"); setTimeout(() => li.classList.remove("mark"), 4000);
+  };
   const live = page.live(page.root, () => api(`${base}/${encodeURIComponent(runKey)}/${encodeURIComponent(caseId)}`), d => {
     const c = d.case, r = readCase(d), theft = c.kind === "THEFT" && !["REJECTED", "DUPLICATE"].includes(c.outcome);
-    const cash = Math.max(c.escaped || 0, (d.map.nodes || []).reduce((t, n) => t + (n.cash_out || 0), 0));
-    fill(page.root, 
-      h("a", { class: "back", href: officer ? "#/portal/cases" : "#/admin/cases" }, icon("chevron-left", 16), "Back to cases"),
-      h("div", { class: "casehead" }, h("div", {}, h("h1", {}, `Case ${c.case_id}`, caseBadge(c), c.urgent ? badge("Urgent", "bad", "triangle-alert") : null, c.unsure ? badge("Unsure", "warn") : null), h("p", { class: "lead" }, c.headline || "")),
+    const cash = Math.max(c.escaped || 0, (d.map.nodes || []).reduce((t, n) => t + (n.cash_out || 0), 0)), out = outcome(d, r), mark = officer ? s => correct(s, c, live.now) : null;
+    fill(page.root,
+      h("div", { class: "caserow" }, h("a", { class: "back", href: home }, icon("chevron-left", 16), "Back to cases"), nav),
+      h("div", { class: "casehead" }, h("div", {}, h("h1", {}, `Case ${c.case_id}`, caseBadge(c), c.urgent ? badge("Urgent", "bad", "triangle-alert") : null, c.unsure ? badge("Unsure", "warn") : null,
+        (c.linked || []).map(id => h("a", { class: "badge info", href: caseHref({ run_key: runKey, case_id: id }), title: "Money from both reports reached the same account" }, `Linked to ${id}`))), h("p", { class: "lead" }, c.headline || "")),
         c.stolen ? h("div", { class: "amount" }, h("b", {}, taka(c.stolen)), h("span", {}, theft ? "reported stolen" : "in the report")) : null),
       theft && c.stolen ? moneyBar({ stolen: c.stolen, frozen: r.frozen, cash, open: c.status === "OPEN" }) : null,
+      out ? h("p", { class: "verdict" }, h("b", {}, out[0] + ". "), out[1]) : null,
       facts([["Type", kindName(c.kind)], ["Banks", bankTags(c.banks)], ["Opened", `${clock(c.opened_at)}, ${day(c.opened_at)}`], ["Closed", c.closed_at ? clock(c.closed_at) : "Still open"], ["Last step", clock(d.steps.at(-1)?.at) || "–"],
         ["Run", runName(c.run_key)], ["LLM cost", usd(c.cost) + " (estimate)"]]),
       d.scope_note ? h("p", { class: "note" }, icon("lock", 16), d.scope_note) : null,
-      h("div", { class: "work" },
-        h("div", { class: "stack" },
-          panel("Money map", moneyMap(d.map, r.pending), h("div", { class: "legend" }, [["frozen", "Frozen"], ["asked", "Requested or starting"], ["risk", "Not frozen yet"], ["cash", "Taken as cash"], ["honest", "Honest receiver"]].map(([k, t]) => h("span", {}, h("i", { class: "dot " + k }), t)))),
-          h("section", { class: "panel tabbed" }, tabs([["timeline", "Timeline", () => timeline(d.steps, officer ? s => correct(s, c, live.now) : null)], ["evidence", "Evidence", () => evidence(d, r, state)],
-            ["messages", `Messages (${d.messages.length})`, () => messages(d)], ["audit", "Audit history", () => audit(d, state)]], state, "Case record"))),
-        h("div", { class: "stack aside" }, summary(d, r), actions(d, r),
-          c.message_to_caller ? panel("What the caller was told", padded(h("p", { class: "told" }, c.message_to_caller))) : null,
-          (c.linked || []).length ? panel("Linked cases", padded(h("p", {}, "Money from these reports reached the same account."), h("div", { class: "row" }, c.linked.map(id => h("a", { class: "btn small", href: caseHref({ run_key: runKey, case_id: id }) }, `Case ${id}`))))) : null,
-          (d.corrections || []).length ? panel("Officer corrections", h("ul", { class: "plainlist pad" }, d.corrections.map(x => h("li", {}, h("b", {}, sentence(x.reason_code.replaceAll("_", " ").toLowerCase())), h("p", {}, x.note), h("small", {}, `${x.officer}, ${ago(x.at)}`))))) : null,
-          c.report_to_bank ? panel("Report to the bank", h("details", { class: "pad" }, h("summary", {}, "Read the full report"), h("p", { class: "told" }, c.report_to_bank))) : null)));
+      h("div", { class: "stack" },
+        decisions(d, r, jump, mark),
+        panel("Money map", moneyMap(d.map, r.pending), h("div", { class: "legend" }, [["frozen", "Frozen"], ["asked", "Requested or starting"], ["risk", "Not frozen yet"], ["cash", "Taken as cash"], ["honest", "Honest receiver"]].map(([k, t]) => h("span", {}, h("i", { class: "dot " + k }), t)))),
+        h("div", { class: "work" },
+          h("section", { class: "panel tabbed" }, tabs([["timeline", `Timeline (${d.steps.length})`, () => timeline(d.steps, mark, state)], ["evidence", "Evidence", () => evidence(d, r, state)],
+            ["messages", `Messages (${d.messages.length})`, () => messages(d)], ["audit", "Audit history", () => audit(d, state)]], state, "Case record")),
+          h("div", { class: "stack aside" }, summary(d, r), actions(d, r),
+            c.message_to_caller ? panel("What the caller was told", padded(h("p", { class: "told" }, c.message_to_caller))) : null,
+            (c.linked || []).length ? panel("Linked cases", padded(h("p", {}, "Money from these reports reached the same account."), h("div", { class: "row" }, c.linked.map(id => h("a", { class: "btn small", href: caseHref({ run_key: runKey, case_id: id }) }, `Case ${id}`))))) : null,
+            (d.corrections || []).length ? panel("Officer corrections", h("ul", { class: "plainlist pad" }, d.corrections.map(x => h("li", {}, h("b", {}, sentence(x.reason_code.replaceAll("_", " ").toLowerCase())), h("p", {}, x.note), h("small", {}, `${x.officer}, ${ago(x.at)}`))))) : null,
+            c.report_to_bank ? panel("Report to the bank", h("details", { class: "pad" }, h("summary", {}, "Read the full report"), h("p", { class: "told" }, c.report_to_bank))) : null))));
   });
 }

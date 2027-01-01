@@ -11,7 +11,14 @@ export function totals(cases) {
   const t = thefts(cases), sum = k => t.reduce((n, c) => n + (c[k] || 0), 0);
   return { stolen: sum("stolen"), frozen: sum("frozen"), cash: sum("escaped"), open: t.some(c => c.status === "OPEN") };
 }
-export const tally = (cases, name) => { const m = new Map(); for (const c of cases) { const k = name(c); if (k) m.set(k, (m.get(k) || 0) + 1); } return m; };
+/** The order a reviewer reads a run in: open cases first (urgent, unsure, newest), then closed ones as they were opened. */
+export const ordered = cases => {
+  const num = c => Number(String(c.case_id).replace(/\D/g, "")) || 0, cmp = (x, y) => (x > y ? 1 : x < y ? -1 : 0);
+  return [...cases].sort((a, b) => (b.status === "OPEN") - (a.status === "OPEN") || (a.status === "OPEN"
+    ? (b.urgent - a.urgent) || (b.unsure - a.unsure) || cmp(b.opened_at || "", a.opened_at || "")
+    : cmp(b.run_key, a.run_key) || cmp(a.opened_at || "", b.opened_at || "") || num(a) - num(b)));
+};
+export const tally =(cases, name) => { const m = new Map(); for (const c of cases) { const k = name(c); if (k) m.set(k, (m.get(k) || 0) + 1); } return m; };
 
 const caseName = c => h("span", { class: "two" }, h("b", {}, c.case_id), h("small", {}, session.run ? kindName(c.kind) : runName(c.run_key)));
 const COLUMNS = {

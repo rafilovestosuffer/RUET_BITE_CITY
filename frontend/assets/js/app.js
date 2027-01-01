@@ -34,7 +34,7 @@ function route() {
   if (!session.token || !session.user || area === "login") return loginPage(app, name, startDemo);
   const mine = isAdmin() ? "admin" : "portal";
   if (!isAdmin() && session.user.status !== "APPROVED") return pendingPage(app);
-  if (!session.runPicked) return void (picking ||= api("/runs").catch(() => []).then(list => { picking = null; session.setRun(bestRun(list)?.run_key || ""); route(); }));
+  if (!session.runPicked) return void (app.replaceChildren(h("main", {}, h("div", { class: "loading", role: "status" }, h("span", { class: "sr" }, "Loading"), h("i"), h("i"), h("i")))), picking ||= api("/runs").catch(() => []).then(list => { picking = null; session.setRun(bestRun(list)?.run_key || ""); route(); }));
   const home = "#/" + mine, pages = isAdmin() ? ADMIN : PORTAL, view = pages[name], wrong = area && area !== mine;
   page.root = shell(page, app, wrong || !view ? "" : home + (name ? "/" + name : ""), route, startDemo);
   if (last !== location.hash) scrollTo(0, 0);
