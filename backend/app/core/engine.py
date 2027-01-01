@@ -396,7 +396,9 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     pattern = f"{decision}|{h.bank}|{(kind or '?').upper()}|{judged['verdict']}"
     fix = db.row("SELECT * FROM corrections WHERE bank=? AND pattern=? ORDER BY id DESC LIMIT 1", (h.bank, pattern))
     if fix and not (fix["run_key"] == run_key and fix["case_id"] == case_id):
-        flipped = "WATCH" if decision == "FREEZE" else "FREEZE"
+        # bounded: a correction can stop a freeze, but it can start one only where the account itself shows a warning sign;
+        # an honest-looking account with none is watched more closely instead, and every request still passes the bank-rule check
+        flipped = "WATCH" if decision == "FREEZE" or not judged["suspicious"] else "FREEZE"
         if fix["reason_code"] in ("HONEST_RECEIVER", "NOT_A_THEFT") and decision == "FREEZE" or \
                 fix["reason_code"] == "SHOULD_HAVE_FROZEN" and decision != "FREEZE":
             why = [f"Officer correction #{fix['id']} applied: an officer of {h.bank} marked this kind of decision as wrong "
@@ -745,7 +747,8 @@ async def _identity_check(case: dict, account_id: str, bank: str, force_close: b
     info = await city.account(_run_id(run_key), account_id) or {}
     recent = (await city.account_transfers(_run_id(run_key), account_id))[:10]
     told = s.get("activity_told", {"amounts": [], "refs": []})
-    knows = bool(set(told["amounts"]) & {t["amount"] for t in recent}) or bool(set(told["refs"]) & {t["ref"] for t in recent})
+    # knowing the account means two different recent amounts, or a transfer id: one common amount could be a guess
+    knows = len(set(told["amounts"]) & {t["amount"] for t in recent}) >= 2 or bool(set(told["refs"]) & {t["ref"] for t in recent})
     code_ok = bool(s.get("code_given")) and s.get("code_given") == s.get("code_sent")
     changed = info.get("sim_changed")
     sim_recent = bool(changed) and (datetime.fromisoformat(city_now(run_key)) -

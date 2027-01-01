@@ -15,7 +15,7 @@ Tests are in `backend/tests/test_core.py` (14 pass). Runs are on the local Test 
 | 7 | Weak name-and-amount joins of callers | Fraud | Partly | Joins need the same amount and a shared name; a message naming a different transfer is never joined | D6 still joins the son's message | PARTIAL: common names with equal amounts can still join |
 | 8 | Sibling-transfer match not unique | Fraud | Yes | Several equally small sets: nothing is added, the caller is asked | code; D8, D9 still exact | VERIFIED_FIXED (no dedicated test) |
 | 9 | Non-owner told the decision after a failed identity check | Privacy | Yes | Ownership comes only from the login or a passed check; several callers get the least privileged text | `test_a_caller_who_failed_the_identity_check...` | VERIFIED_FIXED |
-| 10 | Identity check too weak (one matching amount) | Privacy | Yes | Not changed: still one matching amount or transfer id of the last ten | | NOT_DONE |
+| 10 | Identity check too weak (one matching amount) | Privacy | Yes | Two different recent amounts or a transfer id are needed | code | VERIFIED_FIXED (no dedicated test; path never seen in a live run) |
 | 11 | Foreign account ids in portal JSON (evidence, results, headline) | Privacy | Yes | Every step field masked; other banks' steps get a fixed status word; closing text hidden from other banks; links only to the bank's own cases | `test_a_bank_sees_other_banks_accounts_only_masked...` | VERIFIED_FIXED |
 | 12 | Phone formats that slipped through; raw one-time codes stored | Privacy | Yes | Wider pattern (country code, brackets, mixed separators, Bangla digits); a code is stored only as a one-way token and compared as such | `test_phone_numbers_are_removed...`; `tools/check_private_logs.py`: 0 hits | VERIFIED_FIXED |
 | 13 | Timed-out request stayed in RETRY | Backend | Yes | `engine.retry_unsent` re-sends the stored body with the original key from the housekeeper | `test_a_timed_out_request_is_really_sent_again...` | VERIFIED_FIXED |
@@ -26,7 +26,7 @@ Tests are in `backend/tests/test_core.py` (14 pass). Runs are on the local Test 
 | 18 | One global rate limiter for two runs | Backend | Yes | Not changed (8 requests a second in total) | test-7 and test-8 ran together without SLOW_DOWN | NOT_DONE |
 | 19 | Money map merged two masked accounts into one box | Product | Yes | The server gives every account an opaque id; the map is keyed by it | same test as 11 (3 ids, 2 labels) | VERIFIED_FIXED |
 | 20 | NaN in the live clock; page overflow | Product | Yes | Replaced by the teammate's new front end; missing values guarded | browser check at 1440 px, no console errors | PARTIAL: other widths not checked |
-| 21 | Officer corrections flip a decision outright | Fraud | Yes | Not changed: a correction still flips FREEZE and WATCH for the same bank + account type + verdict | D3 replay showed it applied | NOT_DONE (known risk, see LIMITS) |
+| 21 | Officer corrections flip a decision outright | Fraud | Yes | A correction can stop a freeze; it can start one only where the account shows a warning sign, otherwise the account is watched | code; earlier D3 replay showed a correction applied | PARTIAL: pattern is still coarse |
 | 22 | Cost: case cost excludes non-case messages | Cost | Yes | Message reading is attributed to the case it opened; questions stay separate | admin cost page | PARTIAL |
 
 Also verified today: D1-D12 and test-1..test-8 on the Test Runner; test-7 and test-8 at 9 s per city minute (R-29, R-30) and

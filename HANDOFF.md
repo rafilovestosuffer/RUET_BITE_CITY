@@ -1,4 +1,4 @@
-# HANDOFF (updated 2027-01-01 10:05 Asia/Dhaka)
+# HANDOFF (updated 2027-01-01 10:58 Asia/Dhaka)
 
 ## Current focus
 Deploy (needs Rafi's Railway project), run test-3..test-8 clean at 9 s per city minute, polish both panels, final docs.
@@ -33,3 +33,6 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
 ## Log
 - 09:36 skeleton + engine, D1 passes. 09:45 Postgres, panels API. 09:50 front end. 09:57 review fixes, sibling transfers.
 - 10:03 identity check; test-1 and test-2 pass.
+- 10:58 independent review handled: see docs/VERIFICATION.md (22 findings, status each). 14 unit tests pass. test-7/test-8 re-run
+  clean after the fixes (R-35, R-34). Teammate smasim825's front end merged (commit d50cd19) and is now the only front end.
+  Still open: deployment (teammate), Evaluator, per-run rate limiter, identity-check path unseen in a live run.
