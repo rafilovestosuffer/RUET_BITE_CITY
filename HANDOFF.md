@@ -52,3 +52,9 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   and visible proof as above (commits cba77ad, 375cf8e and the run-end fix), outage drill in the admin panel (City
   connection), `docs/PRESENTATION.md` rebuilt on the five presentation marking lines, DECISIONS R1-R6, DECISION_LOG D14-D15.
   Not done: any check on the deployed service; a drill run at 9 s per city minute (in flight at 11:18, test-7).
+- 11:38 second session: rehearsal R-42 (test-7 at 9 s, duplicate event + restart in the middle) ended with the 5 outcomes of
+  R-29. Added: "Ready for a run?" and a model outage drill on the admin City connection page, `tools/check_deployed.py`
+  (43 outside checks, all pass locally), `docs/CODE_TOUR.md`, a request limiter per run, the run-end lock. Notices verified
+  live (a BCB notice was used in the next answer, in Banglish). 31 unit tests pass. `tools/check_private_logs.py`: 0 phone
+  numbers in 30,771 stored values and the log. OpenRouter credit 2.52 USD at 11:24.
+  Still not done: `python tools/check_deployed.py https://<domain>` and one drill on the deployed service (domain needed).
