@@ -406,8 +406,16 @@ async def _undo_freezes(case: dict, ours: list[dict]) -> list[dict] | None:
             stuck.append(f)      # nothing new to show the bank
             continue
         body = {"freeze_id": f["freeze_id"], "reason": "The caller's own statement describes a dispute or a mistake, not a theft.", "evidence": evidence}
-        if await issue(case, "RELEASE_FREEZE", body, f"undo:{f['freeze_id']}:{u['tries']}", "lift our own freeze", [f["bank"]]):
+        key = f"undo:{f['freeze_id']}:{u['tries']}"
+        if await issue(case, "RELEASE_FREEZE", body, key, "lift our own freeze", [f["bank"]]):
             u.update(status="PENDING", tries=u["tries"] + 1, sent=evidence)
+        else:
+            idem = hashlib.sha1(f"{case['run_key']}:{case['case_id']}:{key}".encode()).hexdigest()
+            row = db.row("SELECT status, error FROM actions WHERE idem=?", (idem,)) or {}
+            if row.get("status") == "FAILED":       # the city will not take the request at all (for example the case is closed there)
+                u.update(status="REFUSED", tries=2, sent=evidence, reason=row.get("error") or "the request could not be made")
+                stuck.append(f)
+                continue
         waiting = True
     return None if waiting else stuck
 
