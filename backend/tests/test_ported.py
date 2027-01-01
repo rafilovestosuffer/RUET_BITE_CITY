@@ -398,6 +398,33 @@ def test_when_a_bank_comes_back_the_freeze_is_sent_before_the_watch():
     assert sent == ["REQUEST_FREEZE", "WATCH_ACCOUNT"]                                                      # queued watch first, sent freeze first
 
 
+# ---- what another bank may see --------------------------------------------------------------------------------
+
+def test_another_bank_in_the_case_does_not_read_the_callers_own_words():
+    from app.api import views
+    from app.core.records import save_case
+
+    run_key = "t:R-76:1"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES (?, 't', 'R-76', 1, 0) ON CONFLICT DO NOTHING", (run_key,))
+    case = new_case(run_key, "K-1", "THEFT", "BCB", "C-1", {}, "")
+    case["banks"] = ["BCB", "NEON"]
+    save_case(case)
+    said = "The customer says a man who called himself a bank officer took the code."
+    step(run_key, "K-1", "Caller's answer for HOW_IT_HAPPENED", said, reasons=["A statement is a claim; it is checked against the bank records."], banks=["BCB", "NEON"])
+    step(run_key, "K-1", "Read the file gd-copy.pdf", "verified: a police report for 46,000 Tk", reasons=["Kind of file: police report."], evidence=["F-1"], banks=["BCB", "NEON"])
+    step(run_key, "K-1", "Asked NEON to freeze 46,000 Tk on NB-7000", "request sent under NB-C14", reasons=["two warning signs"], basis="NB-C14", banks=["NEON"])
+
+    def seen(bank):
+        return {x["step"]: x for x in views.case_detail(run_key, "K-1", bank)["steps"]}
+
+    own, other, admin = seen("BCB"), seen("NEON"), seen(None)
+    assert own["Caller's answer for HOW_IT_HAPPENED"]["result"] == said and admin["Read the file gd-copy.pdf"]["evidence"] == ["F-1"]
+    hidden = other["Caller's answer for HOW_IT_HAPPENED"]
+    assert hidden["result"] == views.CALLER_WORDS_NOTE and hidden["reasons"] == [] and hidden["reduced"]
+    assert other["Read the file gd-copy.pdf"]["evidence"] == [] and "police report" not in other["Read the file gd-copy.pdf"]["result"]
+    assert other["Asked NEON to freeze 46,000 Tk on NB-7000"]["basis"] == "NB-C14"        # its own steps stay in full
+
+
 # ---- the front-end file route ------------------------------------------------------------------------------
 
 def test_the_file_route_never_serves_a_file_outside_the_front_end_folder():

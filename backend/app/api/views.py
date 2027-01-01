@@ -65,6 +65,10 @@ def case_rows(run: str | None, bank: str | None) -> list[dict]:
     return out
 
 
+CALLER_WORDS = ("Caller's answer", "Read the file", "Read the message", "Another message", "Checked the file", "Matched the caller")
+CALLER_WORDS_NOTE = "The caller's own words and files are shown only to the bank the caller wrote to."
+
+
 def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
     c = db.row("SELECT * FROM cases WHERE run_key=? AND case_id=?", (run_key, case_id))
     if not c or (bank and bank not in db.loads(c["banks"], [])):
@@ -79,6 +83,10 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
         if mine and bank and (s["step"] or "").startswith("Closed the case") and c["bank"] != bank:
             item.update(step=s["step"], result="The caller was told the outcome through their own bank.", reasons=[_mask_foreign(r, bank) for r in db.loads(s["reasons"], [])],
                         evidence=[], basis=None, unsure=[], detail={})
+        elif mine and bank and c["bank"] != bank and (s["step"] or "").startswith(CALLER_WORDS):
+            # what the caller wrote, said or sent belongs to the bank they wrote to; another bank in the case sees that it happened
+            item.update(step=(s["step"] or "").split(" => ")[0], result=CALLER_WORDS_NOTE, reasons=[], evidence=[], basis=None, unsure=[], detail={},
+                        reduced=True)
         elif mine:
             item.update(step=_mask_foreign(s["step"], bank), result=_mask_foreign(s["result"], bank),
                         reasons=[_mask_foreign(r, bank) for r in db.loads(s["reasons"], [])],
