@@ -2,11 +2,11 @@
 import { h, fill, api, session, BANKS } from "./core.js";
 import { icon } from "./icons.js";
 import { btn, field, moneyBar } from "./ui.js";
-import { signOut } from "./shell.js";
+import { signOut, logo, skyline } from "./shell.js";
 
 const frame = (...form) => h("div", { class: "door" },
-  h("section", { class: "pitch" }, h("b", { class: "name" }, "Golden Hour"), h("div", {}, h("p", { class: "say" }, "Stolen money crosses five banks in minutes. This service follows it and asks each bank to freeze it in time."),
-    h("div", { class: "sample" }, moneyBar({ stolen: 130000, frozen: 86000, cash: 14000 }), h("small", {}, "Example: a 130,000 Tk theft while the case is still open"))), h("p", { class: "fine" }, "For bank fraud desks and the service admin. Customers write through their own bank.")),
+  h("section", { class: "pitch" }, h("div", { class: "brand" }, logo(), h("b", {}, "Golden Hour"), h("span", {}, "Fraud response for the banks of Byte City")), h("div", {}, h("p", { class: "say" }, "Stolen money crosses five banks in minutes. This service follows it and asks each bank to freeze it in time."),
+    h("div", { class: "sample" }, moneyBar({ stolen: 130000, frozen: 86000, cash: 14000 }), h("small", {}, "Example: a 130,000 Tk theft while the case is still open"))), h("p", { class: "fine" }, "For bank fraud desks and the service admin. Customers write through their own bank."), skyline()),
   h("main", { class: "form" }, form));
 
 function password(extra = {}) {
@@ -26,7 +26,7 @@ export function loginPage(app, kind, startDemo) {
     [field("Email", email), field("Password", pwBox), h("label", { class: "check" }, keep, "Remember me on this computer")], "Sign in", async () => {
       const r = await api("/auth/login", { method: "POST", body: { email: email.value, password: pw.value } });
       session.set(r.token, r.user, { remember: keep.checked }); location.hash = home(r.user);
-    }, admin ? null : h("p", {}, "New at the fraud desk? ", h("a", { href: "#/register" }, "Ask for access")));
+    }, admin ? null : h("p", { class: "row" }, "New at the fraud desk?", h("a", { class: "btn small", href: "#/register" }, icon("users", 15), "Register / Ask for access")));
   const demoError = h("p", { class: "err", role: "alert" }), demo = key => startDemo(key).catch(e => { demoError.textContent = e.message; });
   fill(app, frame(h("nav", { class: "seg", "aria-label": "Who is signing in" }, h("a", { href: "#/login", "aria-current": admin ? null : "page" }, "Bank officer"), h("a", { href: "#/login/admin", "aria-current": admin ? "page" : null }, "Admin")), view,
     // sign-in is the way to the real records; the fictional demo stays reachable, but cannot be mistaken for them

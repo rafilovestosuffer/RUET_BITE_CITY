@@ -89,7 +89,7 @@ function decisions(d, r, jump, onCorrect) {
   if (!rows.length) return null;
   const word = x => x.state === "frozen" ? `Frozen ${taka(x.n.frozen)}` : x.state === "honest" ? "Not frozen: honest receiver"
     : x.state === "risk" ? `${x.n.decision === "WATCH" ? "Watched, not frozen" : "Not frozen yet"} (${taka(x.n.resting)})` : x.text;
-  return panel("Decisions, account by account", dataTable({ size: 12, rows, caption: "Decisions, account by account", columns: [
+  return panel(["Decisions, account by account", "scale"], dataTable({ size: 12, rows, caption: "Decisions, account by account", columns: [
     { label: "Account", cell: x => h("span", { class: "two" }, h("span", {}, h("b", {}, x.n.account), " ", bankTags([x.n.bank])), h("small", {}, `received ${taka(x.n.received)}`)) },
     { label: "Decision", cell: x => h("span", { class: "two decided" }, h("span", { class: "tags" }, badge(word(x), { frozen: "good", asked: "pending", risk: "warn", cash: "bad" }[x.state] || ""), x.state === "frozen" && x.n.freeze_kind ? freezeKind(x.n.freeze_kind) : null),
       x.n.correction ? badge("Officer correction applied", "info") : null,
@@ -106,7 +106,7 @@ function decisions(d, r, jump, onCorrect) {
 function summary(d, r) {
   const c = d.case;
   const claims = d.steps.filter(s => sourceOf(s) === "claim").length, proven = d.steps.filter(s => ["record", "answer"].includes(sourceOf(s))).length;
-  return panel("How far it can be trusted", h("div", { class: "pad summary" },
+  return panel(["How far it can be trusted", "shield-check"], h("div", { class: "pad summary" },
     h("h3", {}, "Proven and claimed"), h("p", {}, `${proven} ${proven === 1 ? "step rests" : "steps rest"} on bank records or bank answers. ${claims ? `${claims} ${claims === 1 ? "is" : "are"} a claim read by AI from a message or file.` : "No step rests on a claim alone."}`),
     r.doubts.length ? h("div", { class: "note warn" }, h("b", {}, "Unsure about"), h("ul", {}, r.doubts.map(([a, u]) => h("li", {}, a ? h("b", {}, a + ": ") : null, a ? plain(u) : sentence(u))))) : h("p", { class: "soft" }, "The service recorded no doubt in this case."),
     !(d.map.nodes || []).length && r.signs.length ? [h("h3", {}, c.kind === "RELEASE" ? "What the service weighed" : "What it noticed"), h("ul", {}, r.signs.slice(0, 5).map(x => h("li", {}, sentence(x))))] : null));
@@ -117,7 +117,7 @@ function actions(d, r) {
     ...d.freezes.map(f => h("li", {}, h("div", {}, h("b", {}, f.account_id), h("span", {}, `${taka(f.amount)} at ${BANKS[f.bank] || f.bank}`)),
       h("div", {}, h("span", {}, freezeKind(f.kind), " ", freezeBadge(f.status)), h("small", {}, `${f.freeze_id}, ${clock(f.updated)}${f.basis ? `, rule ${f.basis}` : ""}`))))];
   const answered = r.asked.filter(w => ["REJECTED", "APPROVED", "REFUSED"].includes(w.state));
-  return panel("Freezes and approvals", rows.length ? h("ul", { class: "acts" }, rows) : padded(h("p", { class: "soft" }, "No freeze was requested in this case.")),
+  return panel(["Freezes and approvals", "snowflake"], rows.length ? h("ul", { class: "acts" }, rows) : padded(h("p", { class: "soft" }, "No freeze was requested in this case.")),
     answered.length ? h("ul", { class: "acts past" }, answered.map(w => h("li", {}, h("div", {}, h("b", {}, w.account), h("span", {}, `${w.type}, ${w.amount} Tk`)), h("div", {}, freezeBadge(w.state), h("small", {}, `${clock(w.answered)}${w.why ? `, ${plain(w.why)}` : ""}`))))) : null,
     h("p", { class: "foot" }, "The service sends these requests itself under each bank's rules. Approval is the bank's own, and a request counts as a freeze only after the bank accepts it."));
 }
@@ -226,24 +226,24 @@ export function caseView(page, runKey, caseId) {
     const cash = Math.max(c.escaped || 0, (d.map.nodes || []).reduce((t, n) => t + (n.cash_out || 0), 0)), out = outcome(d, r), mark = officer ? s => correct(s, c, live.now) : null;
     fill(page.root,
       h("div", { class: "caserow" }, h("a", { class: "back", href: home }, icon("chevron-left", 16), "Back to cases"), nav),
-      h("div", { class: "casehead" }, h("div", {}, h("h1", {}, `Case ${c.case_id}`, caseBadge(c), c.urgent ? badge("Urgent", "bad", "triangle-alert") : null, c.unsure ? badge("Unsure", "warn") : null,
+      h("section", { class: "panel casetop" }, h("div", { class: "casehead" }, h("div", {}, h("h1", {}, `Case ${c.case_id}`, caseBadge(c), c.urgent ? badge("Urgent", "bad", "triangle-alert") : null, c.unsure ? badge("Unsure", "warn") : null,
         (c.linked || []).map(id => h("a", { class: "badge info", href: caseHref({ run_key: runKey, case_id: id }), title: "Money from both reports reached the same account" }, `Linked to ${id}`))), h("p", { class: "lead" }, c.headline || "")),
         c.stolen ? h("div", { class: "amount" }, h("b", {}, taka(c.stolen)), h("span", {}, theft ? "reported stolen" : "in the report")) : null),
       theft && c.stolen ? moneyBar({ stolen: c.stolen, frozen: r.frozen, cash, open: c.status === "OPEN" }) : null,
       out ? h("p", { class: "verdict" }, h("b", {}, out[0] + ". "), out[1]) : null,
       facts([["Type", kindName(c.kind)], ["Banks", bankTags(c.banks)], ["Opened", `${clock(c.opened_at)}, ${day(c.opened_at)}`], ["Closed", c.closed_at ? clock(c.closed_at) : "Still open"], ["Last step", clock(d.steps.at(-1)?.at) || "–"],
-        ["Run", runName(c.run_key)], ["LLM cost", usd(c.cost) + " (estimate)"]]),
+        ["Run", runName(c.run_key)], ["LLM cost", usd(c.cost) + " (estimate)"]])),
       d.scope_note ? h("p", { class: "note" }, icon("lock", 16), d.scope_note) : null,
       h("div", { class: "stack" },
         decisions(d, r, jump, mark),
-        panel("Money map", moneyMap(d.map, r.pending), h("div", { class: "legend" }, [["frozen", "Frozen"], ["asked", "Requested or starting"], ["risk", "Not frozen yet"], ["cash", "Taken as cash"], ["honest", "Honest receiver"]].map(([k, t]) => h("span", {}, h("i", { class: "dot " + k }), t)))),
+        panel(["Money map", "activity"], moneyMap(d.map, r.pending), h("div", { class: "legend" }, [["frozen", "Frozen"], ["asked", "Requested or starting"], ["risk", "Not frozen yet"], ["cash", "Taken as cash"], ["honest", "Honest receiver"]].map(([k, t]) => h("span", {}, h("i", { class: "dot " + k }), t)))),
         h("div", { class: "work" },
           h("section", { class: "panel tabbed" }, tabs([["timeline", `Timeline (${d.steps.length})`, () => timeline(d.steps, mark, state)], ["evidence", "Evidence", () => evidence(d, r, state)],
             ["messages", `Messages (${d.messages.length})`, () => messages(d)], ["audit", "Audit history", () => audit(d, state)]], state, "Case record")),
           h("div", { class: "stack aside" }, summary(d, r), actions(d, r),
-            c.message_to_caller ? panel("What the caller was told", padded(h("p", { class: "told" }, c.message_to_caller))) : null,
-            (c.linked || []).length ? panel("Linked cases", padded(h("p", {}, "Money from these reports reached the same account."), h("div", { class: "row" }, c.linked.map(id => h("a", { class: "btn small", href: caseHref({ run_key: runKey, case_id: id }) }, `Case ${id}`))))) : null,
-            (d.corrections || []).length ? panel("Officer corrections", h("ul", { class: "plainlist pad" }, d.corrections.map(x => h("li", {}, h("b", {}, sentence(x.reason_code.replaceAll("_", " ").toLowerCase())), h("p", {}, x.note), h("small", {}, `${x.officer}, ${ago(x.at)}`))))) : null,
-            c.report_to_bank ? panel("Report to the bank", h("details", { class: "pad" }, h("summary", {}, "Read the full report"), h("p", { class: "told" }, c.report_to_bank))) : null))));
+            c.message_to_caller ? panel(["What the caller was told", "mail"], padded(h("p", { class: "told" }, c.message_to_caller))) : null,
+            (c.linked || []).length ? panel(["Linked cases", "link-2"], padded(h("p", {}, "Money from these reports reached the same account."), h("div", { class: "row" }, c.linked.map(id => h("a", { class: "btn small", href: caseHref({ run_key: runKey, case_id: id }) }, `Case ${id}`))))) : null,
+            (d.corrections || []).length ? panel(["Officer corrections", "message-square-warning"], h("ul", { class: "plainlist pad" }, d.corrections.map(x => h("li", {}, h("b", {}, sentence(x.reason_code.replaceAll("_", " ").toLowerCase())), h("p", {}, x.note), h("small", {}, `${x.officer}, ${ago(x.at)}`))))) : null,
+            c.report_to_bank ? panel(["Report to the bank", "file-text"], h("details", { class: "pad" }, h("summary", {}, "Read the full report"), h("p", { class: "told" }, c.report_to_bank))) : null))));
   });
 }

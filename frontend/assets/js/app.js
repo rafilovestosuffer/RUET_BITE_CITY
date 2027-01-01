@@ -47,7 +47,7 @@ function route() {
   else {
     const state = states[mine + name] ||= {};
     // a link such as #/admin/cases?status=Recovered sets that page's filters once; the address is then cleaned
-    if (query) { for (const k of ["q", "date", "priority", "status", "kind", "bank", "outcome"]) delete state[k]; Object.assign(state, Object.fromEntries(new URLSearchParams(query)), { page: 0 }); history.replaceState(null, "", "#/" + path); last = location.hash; }
+    if (query) { for (const k of ["q", "date", "priority", "status", "kind", "bank", "outcome", "tab"]) delete state[k]; Object.assign(state, Object.fromEntries(new URLSearchParams(query)), { page: 0 }); history.replaceState(null, "", "#/" + path); last = location.hash; }
     view(page, state);
   }
   document.title = `${page.root.querySelector("h1")?.firstChild?.textContent || (rest[1] ? `Case ${rest[1]}` : "Golden Hour")} | Golden Hour`;

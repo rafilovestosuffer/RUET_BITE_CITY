@@ -3,9 +3,9 @@ import { h, fill, add, api, session, prefs, isAdmin, BANKS, clock, ago, caseHref
 import { icon } from "./icons.js";
 import { btn, badge, menu, caseBadge, has } from "./ui.js";
 
-export const ADMIN_LINKS = [["#/admin", "Overview", "layout-dashboard"], ["#/admin/banks", "Banks and officers", "building-2"], ["#/admin/cases", "All cases", "folder-search"], ["#/admin/messages", "Messages", "inbox"], ["#/admin/activity", "Activity and failures", "activity"],
+export const ADMIN_LINKS = [["#/admin", "Overview", "house"], ["#/admin/banks", "Banks and officers", "building-2"], ["#/admin/cases", "All cases", "folder"], ["#/admin/messages", "Messages", "inbox"], ["#/admin/activity", "Activity and failures", "activity"],
   ["#/admin/cost", "LLM cost", "coins"], ["#/admin/settings", "City connection", "plug"], ["#/admin/account", "Settings", "settings"]];
-export const PORTAL_LINKS = [["#/portal", "Overview", "layout-dashboard"], ["#/portal/cases", "Cases", "folder-search"], ["#/portal/messages", "Messages", "inbox"], ["#/portal/freezes", "Freezes", "snowflake"], ["#/portal/notices", "Notices", "megaphone"],
+export const PORTAL_LINKS = [["#/portal", "Overview", "house"], ["#/portal/cases", "Cases", "folder"], ["#/portal/messages", "Messages", "inbox"], ["#/portal/freezes", "Freezes", "snowflake"], ["#/portal/notices", "Notices", "megaphone"],
   ["#/portal/documents", "Policies and documents", "file-text"], ["#/portal/corrections", "Corrections", "message-square-warning"], ["#/portal/settings", "Settings", "settings"]];
 
 /** What needs a look, worked out from the same data the pages show. Kinds can be switched off in Settings. */
@@ -58,6 +58,12 @@ function search() {
   return box;
 }
 
+/** The mark: a bank front, drawn once here and reused on the sign-in page. */
+const draw = (markup, cls, box) => { const t = document.createElement("template"); t.innerHTML = `<svg class="${cls}" viewBox="${box}" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${markup}</svg>`; return t.content.firstChild; };
+export const logo = () => draw('<path d="M5 15 20 5l15 10v3H5z"/><path d="M9 18v13M16.5 18v13M23.5 18v13M31 18v13M6 31h28M4 35h32"/><circle cx="20" cy="12.5" r="1.6"/>', "logo", "0 0 40 40");
+/** Byte City's rooftops, for the foot of the menu. */
+export const skyline = () => draw('<path d="M0 59h10V44h12v15M22 50h14V36h16v23M52 46h10V30l7-6 7 6v29M76 52h14V40h12v19M102 48h10V22h4V10l5-8 5 8v12h4v37M130 44h14v15M144 50h10V34h16v25M170 46h12V38h12v21M194 52h14v7h12"/><path d="M118 16h6M42 42v4M42 51v4M69 36v4M69 46v4M121 28v5M121 40v5M162 40v4M162 49v4M188 44v4"/>', "skyline", "0 0 220 60");
+
 export function signOut() { session.clear(); location.hash = "#/login"; }
 
 /** Draw the frame and return the element the page fills. */
@@ -83,19 +89,33 @@ export function shell(page, app, active, reroute, switchDemo) {
   };
   loadRuns(); page.timers.push(setInterval(() => { if (!document.hidden) loadRuns(); }, 8000));
   const content = h("main", { id: "main", tabindex: -1 });
-  const side = h("nav", { class: "side", id: "side", "aria-label": "Main" }, h("a", { class: "brand", href: links[0][0] }, h("b", {}, "Golden Hour"), h("span", {}, who)),
-    h("ul", {}, links.map(([href, text, name]) => h("li", {}, h("a", { href, "aria-current": href === active ? "page" : null }, icon(name), text)))),
-    h("p", {}, "The service acts by itself. No case waits for a click."));
-  const open = h("button", { type: "button", class: "iconbtn burger", "aria-label": "Menu", "aria-controls": "side", "aria-expanded": "false", onclick: () => { const on = frame.classList.toggle("nav"); open.setAttribute("aria-expanded", on); } }, icon("menu", 20));
+  const side = h("nav", { class: "side", id: "side", "aria-label": "Main" }, h("a", { class: "brand", href: links[0][0], title: `Golden Hour, ${who}` }, logo(), h("b", {}, "Golden Hour"), h("span", {}, who)),
+    h("ul", {}, links.map(([href, text, name]) => h("li", {}, h("a", { href, title: text, "aria-current": href === active ? "page" : null }, icon(name, 19), h("span", {}, text))))),
+    h("div", { class: "side-foot" }, h("p", {}, "The service acts by itself. No case waits for a click."), skyline()));
+  // wide screens: the button narrows the menu to its icons and remembers that; small screens: it opens the menu over the page
+  const small = () => matchMedia("(max-width: 860px)").matches;
+  const open = h("button", { type: "button", class: "iconbtn burger", "aria-label": "Menu", "aria-controls": "side", "aria-expanded": String(!small() && !prefs.get("slim", false)), onclick: () => {
+    if (small()) open.setAttribute("aria-expanded", frame.classList.toggle("nav"));
+    else { const slim = frame.classList.toggle("slim"); prefs.set("slim", slim); open.setAttribute("aria-expanded", !slim); }
+  } }, icon("menu", 20));
+  const here = links.find(l => l[0] === active), inside = location.hash.split("?")[0].split("/").slice(4).map(x => { try { return decodeURIComponent(x); } catch { return x; } })[0];
+  const trail = h("nav", { class: "trail", "aria-label": "Where you are" }, h("a", { href: home }, isAdmin() ? "Admin portal" : "Officer portal"),
+    here ? [icon("chevron-right", 14), inside ? h("a", { href: here[0] }, here[1]) : h("b", { "aria-current": "page" }, here[1])] : null, inside ? [icon("chevron-right", 14), h("b", { "aria-current": "page" }, `Case ${inside}`)] : null);
   const initials = (session.user.name || session.user.email).split(/\s+/).map(w => w[0]).slice(0, 2).join("").toUpperCase();
-  const profile = menu(h("button", { type: "button", class: "avatar" }, initials), shut => [h("div", { class: "pad who" }, h("b", {}, session.user.name || "Signed in"), h("span", {}, session.user.email), h("span", {}, isAdmin() ? "Service admin" : `Fraud officer, ${who}`)),
+  const profile = menu(h("button", { type: "button", class: "me" }, h("span", { class: "avatar" }, initials), h("span", { class: "me-text" }, h("b", {}, session.user.name || session.user.email), h("span", {}, isAdmin() ? "Service admin" : "Fraud officer")), icon("chevron-down", 16)), shut => [h("div", { class: "pad who" }, h("b", {}, session.user.name || "Signed in"), h("span", {}, session.user.email), h("span", {}, isAdmin() ? "Service admin" : `Fraud officer, ${who}`)),
     h("a", { class: "item", href: isAdmin() ? "#/admin/account" : "#/portal/settings", onclick: shut }, icon("settings", 16), "Settings"), h("button", { type: "button", class: "item", onclick: signOut }, icon("log-out", 16), session.demo ? "Leave the demo" : "Sign out")], { label: "Your profile" });
-  const frame = h("div", { class: "shell" }, h("a", { class: "skip", href: "#main", onclick: e => { e.preventDefault(); content.focus(); } }, "Skip to content"), side, h("div", { class: "scrim", onclick: () => open.click() }),
-    h("div", { class: "main" }, h("header", { class: "topbar" }, open, search(), live, h("label", { class: "inline" }, h("span", {}, "Run"), runs), bell(page), profile), news,
+  const frame = h("div", { class: "shell" + (prefs.get("slim", false) ? " slim" : "") + (prefs.get("dense", false) ? " dense" : "") }, h("a", { class: "skip", href: "#main", onclick: e => { e.preventDefault(); content.focus(); } }, "Skip to content"), side, h("div", { class: "scrim", onclick: () => open.click() }),
+    h("div", { class: "main" }, h("header", { class: "topbar" }, open, trail, search(), live, h("label", { class: "inline" }, h("span", {}, "Run"), runs), bell(page), profile), news,
       session.demo ? h("div", { class: "demo" }, h("span", {}, h("b", {}, "Demo data."), " Every person, account and amount here is fictional. Changes stay in this tab."), h("label", { class: "inline" }, "View as", h("select", { onchange: e => switchDemo(e.target.value) },
         [["admin", "Admin"], ...Object.entries(BANKS).map(([k, v]) => [k, `${v} officer`])].map(([v, t]) => h("option", { value: v, selected: v === (session.user.bank_id || "admin") }, t))))) : null, content));
   fill(app, frame);
   return content;
 }
 
-export const heading = (title, text, ...actions) => h("div", { class: "heading" }, h("div", {}, h("h1", {}, title), text ? h("p", {}, text) : null), actions.length ? h("div", { class: "row" }, actions) : null);
+/** The same page, a change of look only: applied at once, without drawing the frame again. */
+export const look = (name, on) => document.querySelector(".shell")?.classList.toggle(name, on);
+
+export const heading = (title, text, ...actions) => {
+  const kicker = isAdmin() ? "Byte City · Admin Portal" : `Byte City · ${BANKS[session.user.bank_id] || "Bank Portal"}`;
+  return h("div", { class: "heading" }, h("div", {}, h("span", { class: "eyebrow" }, kicker), h("h1", {}, title), text ? h("p", {}, text) : null), actions.length ? h("div", { class: "row" }, actions) : null);
+};
