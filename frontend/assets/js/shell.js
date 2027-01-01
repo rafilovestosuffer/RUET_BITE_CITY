@@ -71,8 +71,8 @@ export function shell(page, app, active, reroute, switchDemo) {
   const links = isAdmin() ? ADMIN_LINKS : PORTAL_LINKS, who = isAdmin() ? "Admin portal" : BANKS[session.user.bank_id] || "Bank portal";
   const home = links[0][0], show = key => { session.setRun(key); if (location.hash === home) reroute(); else location.hash = home; };
   const runs = h("select", { "aria-label": "Run", onchange: e => { session.setRun(e.target.value); reroute(); } }, h("option", { value: "" }, "All runs")), news = h("div", { class: "runnews", role: "status", hidden: true });
-  // A run is named by what tells it apart for a person: live or not, and its cases.
-  const label = r => [r.run_id, r.status === "RUNNING" ? "Live" : r.cases != null ? `${r.cases} ${r.cases === 1 ? "case" : "cases"}` : (r.status || "").toLowerCase()].filter(Boolean).join(" · ");
+  // A run is named by what tells it apart for a person: live with the minutes left, or its cases; run ids repeat on another server, so that is said too.
+  const label = r => [r.run_id, r.status === "RUNNING" ? (Number.isFinite(Number(r.minutes_left ?? NaN)) ? `Live, ${Math.max(0, Math.round(r.minutes_left))} min left` : "Live") : r.cases != null ? `${r.cases} ${r.cases === 1 ? "case" : "cases"}` : (r.status || "").toLowerCase(), r.current === false ? "other connection" : ""].filter(Boolean).join(" · ");
   const loadRuns = async () => {
     const list = await api("/runs").catch(() => null);
     if (!list || !page.alive) return;
@@ -101,7 +101,7 @@ export function shell(page, app, active, reroute, switchDemo) {
   const initials = (session.user.name || session.user.email).split(/\s+/).map(w => w[0]).slice(0, 2).join("").toUpperCase();
   const profile = menu(h("button", { type: "button", class: "me" }, h("span", { class: "avatar" }, initials), h("span", { class: "me-text" }, h("b", {}, session.user.name || session.user.email), h("span", {}, isAdmin() ? "Service admin" : "Fraud officer")), icon("chevron-down", 16)), shut => [h("div", { class: "pad who" }, h("b", {}, session.user.name || "Signed in"), h("span", {}, session.user.email), h("span", {}, isAdmin() ? "Service admin" : `Fraud officer, ${who}`)),
     h("a", { class: "item", href: isAdmin() ? "#/admin/account" : "#/portal/settings", onclick: shut }, icon("settings", 16), "Settings"), h("button", { type: "button", class: "item", onclick: signOut }, icon("log-out", 16), session.demo ? "Leave the demo" : "Sign out")], { label: "Your profile" });
-  const runPick = session.demo ? null : h("label", { class: "inline" }, h("span", {}, "Run"), runs);
+  const runPick = session.demo ? h("span", { class: "badge warn", title: "Every person, account and amount here is fictional." }, "Demo data") : h("label", { class: "inline" }, h("span", {}, "Run"), runs);
   const frame = h("div", { class: "shell" + (prefs.get("slim", false) ? " slim" : "") + (prefs.get("dense", false) ? " dense" : "") }, h("a", { class: "skip", href: "#main", onclick: e => { e.preventDefault(); content.focus(); } }, "Skip to content"), side, h("div", { class: "scrim", onclick: () => open.click() }),
     h("div", { class: "main" }, h("header", { class: "topbar" }, open, trail, search(), runPick, bell(page), profile), news, content));
   fill(app, frame);

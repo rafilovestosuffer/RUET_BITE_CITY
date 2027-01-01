@@ -77,14 +77,14 @@ export const bankRows = cases => Object.entries(BANKS).map(([k, name]) => { cons
 const casesLink = (key, value) => `#/${isAdmin() ? "admin" : "portal"}/cases?${key}=${encodeURIComponent(value)}`;
 /** Where all reported money is now: the first thing on both overviews. */
 export const moneyPanel = cases => {
-  const t = totals(cases), n = thefts(cases).length, rest = Math.max(t.stolen - t.frozen - t.cash, 0), pct = t.stolen ? Math.round((t.frozen / t.stolen) * 100) : 0;
+  const t = totals(cases), n = thefts(cases).length, rest = Math.max(t.stolen - t.frozen - t.cash, 0), pct = t.stolen ? Math.floor((t.frozen / t.stolen) * 100) : 0;      // rounded down: never "100%" while some money is missing
   const open = cases.filter(c => c.status === "OPEN"), pHigh = cases.filter(c => priority(c) === "High").length, pMed = cases.filter(c => priority(c) === "Medium").length, pLow = cases.filter(c => priority(c) === "Low").length, closed = cases.length - open.length;
   const segs = [["High priority", pHigh, "#c44f4f"], ["Medium", pMed, "#c58a35"], ["Low", pLow, "#9aa8a0"], ["Closed", closed, "#00904D"]];
   const totalCases = Math.max(cases.length, 1);
   return h("div", { class: "bento-top" },
     h("section", { class: "hero-slab", "aria-label": "Where the stolen money is" },
       h("div", { class: "hero-main" },
-        h("span", { class: "hero-kicker" }, "Golden Hour · Live Recovery"),
+        h("span", { class: "hero-kicker" }, open.length ? "Golden Hour · Live recovery" : "Golden Hour · Recovery"),
         h("div", { class: "hero-val" }, h("b", {}, taka(t.stolen)), h("span", {}, n ? `reported stolen in ${count(n)} ${n === 1 ? "theft" : "thefts"}` : "no theft reported yet")),
         moneyBar(t),
         h("p", { class: "hero-pct" }, h("b", {}, `${pct}%`), " of it is frozen", t.stolen ? h("span", { class: "hero-left" }, rest ? `${taka(rest)} ${t.open ? "still at risk" : "not recovered"}` : "Nothing left unprotected") : null)),

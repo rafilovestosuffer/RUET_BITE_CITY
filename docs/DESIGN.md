@@ -7,21 +7,22 @@ Golden Hour (Byte City) follows stolen money across five banks and freezes it. T
 - Test of success: a judge understands one case in under a minute.
 
 ## Direction
-A bank operations room at night: calm, exact, green ink on pale paper. Dense where data is dense, never decorated.
-The one memorable element is the **money position bar**: a full-width bar that splits the stolen amount into frozen, still at risk, and taken as cash. It heads every case and both overviews, and the same colours carry into the money map. Everything else stays quiet.
+A bank operations room: calm, exact, white cards on a light grey page beside a deep green menu. Dense where data is dense.
+The one memorable element is the **money position bar**: a full-width bar that splits the stolen amount into frozen, still at risk, and taken as cash. It heads every case, and both overviews open with it in the dark "recovery" slab. The same colours carry into the money map.
+The slab says "Live recovery" only while a case is open, and its percentage is rounded down: it never says 100% while some money is missing.
 
 ## Colour
-Primary #174C3C. Deep green #103B30 (sidebar). Secondary #286B52. Sage #E8F0EB. Page #F7F9F7. Card #FFFFFF. Text #1C2923. Secondary text #5C6B63 (the brief's #718078 fails contrast at small sizes; use it only for icons and chart axes). Border #E3EAE5.
-Success #218653, text on tint #17663E on #E4F3EA. Warning #D99A32, text on tint #855510 on #FBF1DF. Danger #D64B4B, text on tint #A83232 on #FBE9E9.
-Money: frozen = #174C3C, still at risk = #D99A32, taken as cash = #D64B4B, honest receiver = #9DB5A8. Colour always comes with a word.
+The values are the tokens at the top of `frontend/assets/css/app.css`. Primary #00904D. Deep green #233722 (menu, slab). Gold #D5B96B (the open page in the menu). Page #F1F1F1. Card #FFFFFF. Text #182418. Secondary text #526052. Border #E2E6E2.
+Success #007A40 on #E6F3EC. Warning #85591A on #FBF3E4. Danger #A63C3C on #FBECEC.
+Money: frozen = #00904D, still at risk = #C58A35, taken as cash = #C44F4F, honest receiver = #9AA8A0. Colour always comes with a word.
 
 ## Type
-Anek Bangla for everything: one family drawn for Bangla and Latin together, because customers write in both. 400, 500, 600, 700. Tabular figures in tables and amounts.
-Scale: page title 26/600, case amount 30/600, section title 17/600, body 15, table 14, small 13. Nothing below 12.5. Sentence case everywhere. No uppercase labels, no monospace, no middle-dot chains, no arrows in button text.
+Inter for Latin letters and figures, Anek Bangla for Bangla, both served from our own files so the page needs no outside network. Body 14px. Tabular figures in tables and amounts.
+Sentence case; the only capitals are the small line above a page title and above the slab's amount.
 
 ## Space and shape
-Steps of 4: 4, 8, 12, 16, 24, 32, 48. Page padding 32. Radius: controls 6, panels 8, badges 4, bars 3. Panels are white with a 1px border and no shadow; only menus and dialogs cast one (0 8px 28px rgba(16,59,48,.14)).
-Not everything is a card: key figures sit in one ruled strip, tables sit directly in a panel with no inner padding.
+Steps of 4: 4, 8, 12, 16, 24, 32, 48. Page padding 32. Radius: panels 18, inner parts 10. Panels are white with a 1px border; only menus and dialogs cast a real shadow.
+Key figures are cards with an icon, a value and one line of meaning; tables sit directly in a panel with no inner padding, with their search and filters on top.
 
 ## Layout
 Sidebar 232px, deep green, icon and label. Top bar 60px: search, run picker, notifications, profile. Content max 1440.

@@ -132,3 +132,11 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   least one); freezing every find at once. Evidence (2 s per city minute, theft texts replaced by the two sentences, id and files
   removed): first freeze request D1 1 minute after the case opened (6 before), D9 1 and 8 (6 and 14 before), D8 and D2 RECOVERED,
   D1 and D2 in Bangla with no model RECOVERED; unchanged problems D6 RECOVERED, D3 REJECTED. `backend/tests/test_vague_reports.py`.
+- D24 12:48 (locked) Review of smasim825's redesign of the panels (353354f, 9db0968, 03cec14, 86745a2, pushed straight to main; there is
+  no pull request): kept. It changes only the front end, no API or decision code; all 16 main pages of the admin and BCB panels render on
+  the local records with no error, no missing value and no sideways page scroll at 1366 px. Corrected on top of it: (1) the amount slab
+  says "Live recovery" only while a case is open (it said so on ended runs); (2) its percentage is rounded down (BCB in R-59 read
+  "100% frozen" beside 425 Tk not recovered); (3) the run picker again gives the minutes left of a live run and marks a run of another
+  city connection, because run ids repeat on another server; (4) demo mode carries a "Demo data" badge: after 86745a2 nothing on the
+  screen said that the people and amounts are fictional; (5) five key figures fit one row at 1366 px; (6) `docs/DESIGN.md` describes the
+  new look. Rejected: going back to the old look. Evidence: browser check on R-59 and demo mode, 80 unit tests pass.
