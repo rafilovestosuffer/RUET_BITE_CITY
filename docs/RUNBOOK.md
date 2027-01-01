@@ -14,7 +14,21 @@ On every start the backend (`core/pipeline.recover`):
 3. asks the city for every event it missed (`GET /v1/runs/{run}/inbox?after=n`) and handles them through the same path;
 4. re-evaluates every open case. Each action has a stored key that is sent as `Idempotency-Key`, so nothing is sent twice.
 
-Check it: `GET /health` shows the runs and how many events are waiting. In the admin panel, **Activity and failures** shows the steps continuing.
+Check it: `GET /health` shows how many runs are active and how many events are waiting. In the admin panel, **Activity and
+failures** shows the steps continuing, and its tab **Failures** has one row "backend restarted in the middle of a run" per
+active run, with how many events were resumed and fetched and how long it took.
+
+## Drills: break it on purpose and watch
+
+| Drill | How | What you should see |
+|---|---|---|
+| A bank is down | Admin -> **City connection** -> **Start a 30 second outage** for a bank with an open case | Case timeline: "... could not be started", then "... delivered on attempt N"; Failures: "bank did not answer" with "sent again under the same key; delivered ... exactly once" |
+| Restart in the middle of a run | Admin -> **City connection** -> **Restart backend** | Failures: "backend restarted in the middle of a run"; re-sent events appear as "same event arrived twice ... ignored" |
+| The same event twice | Send any stored event again to `/events` with the city key | Answer `200 {"ok": true, "new": false}`; Failures: "same event arrived twice" |
+| All three in one run | `python tools/drill.py test-8 --spm 3 --restart-cmd "bash tools/restart_backend.sh"` (local) or without `--restart-cmd` (deployed: the host restarts it) | The script prints every case's outcome and every failure with what the service did |
+| No model | Start the backend without `OPENROUTER_API_KEY` and play `D1` | The message is read by keyword rules, the step says so under "unsure about", the case still closes |
+
+Unit tests of the same paths: `backend/tests/test_resilience.py`.
 
 ## Switch between the Test Runner and the Evaluator (no deployment)
 

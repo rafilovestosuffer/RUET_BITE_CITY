@@ -13,6 +13,17 @@ Limits are collected in [LIMITS.md](LIMITS.md). The running log with times is [`
 | 4 | In the context of the 5-second answer deadline, we decided to **store the event under (run, n) and answer 200 before any work**, and against working inside the request, to achieve no re-sends caused by us, accepting that work is asynchronous. |
 | 5 | In the context of one deployable service for a one-day build, we decided for **one process (FastAPI + one worker) on PostgreSQL** and against microservices, a queue server or serverless, to achieve few moving parts and data that survives redeploys, accepting a single instance (see LIMITS). |
 
+## Keeping working when things go wrong
+
+| # | Decision |
+|---|---|
+| R1 | In the context of a bank that is down or does not answer (the request may or may not have worked), we decided that **a separate task sends the stored request again under its stored key** (`core/outbox.deliver`: after 1, 2, then every 3 city minutes, until the closing sweep) and against retrying inside the case's own step or a fixed number of tries, to achieve delivery exactly once without ever holding up the closing sweep, accepting that the pauses live in memory and start again after a restart. |
+| R2 | In the context of results that arrive as events, we decided to **read an action from the city when its result is two city minutes overdue** (`core/outbox.reconcile`) and against trusting that every event is delivered and applied, to achieve that no case waits for a lost result, accepting one extra look-up per late action. |
+| R3 | In the context of a handler that fails on one event, we decided to **keep the event and try it again five times with a growing pause**, for every kind of event, and against dropping it or retrying for ever, to achieve that a short database, city or model failure costs seconds and not a customer's message, accepting that handlers must be safe to repeat (stored keys, `handled` marks, upserts). |
+| R4 | In the context of several people writing about the same theft, possibly in the same second, we decided for **one lock per run around "same matter or a new case"** and against locking only the case, to achieve one case and one set of requests per theft, accepting that two theft reports of one run are filed one after the other (their reading still runs in parallel). |
+| R5 | In the context of a model provider that can be slow or down, we decided for **a time budget per call (12 s, then 8 s on a second provider) and a circuit breaker** (three calls in a row without an answer: the model is skipped for 45 s) and against waiting out every timeout, to achieve that the keyword reader and fixed texts take over within seconds, accepting weaker reading while the breaker is open (marked in the record). |
+| R6 | In the context of judges and officers asking "what happened when it failed", we decided to **record every failure together with what the service did about it** and to offer a 30-second outage drill in the admin panel, and against log lines only, to achieve fault handling that can be seen, accepting a few more rows per run. |
+
 ## Fraud decisions
 
 | # | Decision |

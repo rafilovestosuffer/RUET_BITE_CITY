@@ -8,10 +8,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import admin_only, check_password, current_user, hash_password, make_token, officer_only
-from ..city.client import CityError, city, city_settings
+from ..city.client import CityError, city, city_settings, start_drill
 from ..config import BANKS
 from ..core.engine import minutes_left
-from ..core.records import city_now
+from ..core.records import city_now, failure
 from ..store import db
 from .views import case_detail, case_rows
 
@@ -105,6 +105,7 @@ INCIDENTS = [
     ("Model outages bridged", "warn", ("no model answered", "rule change read without a model")),
     ("Temporary freezes that ended", "bad", ("temporary freeze lapsed",)),
     ("Requests never delivered", "bad", ("request never delivered",)),
+    ("Outage drills run from this panel", "", ("outage drill started",)),
 ]
 # What the service does about a failure that was recorded without its own `handled` text.
 HANDLED = [
@@ -226,6 +227,26 @@ async def check_city(_: dict = Depends(admin_only)) -> dict:
         return {"ok": True, "documents": page.get("total")}
     except CityError as exc:
         return {"ok": False, "error": exc.code, "message": exc.message or "The city did not answer."}
+
+
+class Drill(BaseModel):
+    bank: str
+    seconds: int = 30
+
+
+@router.post("/admin/drill/outage")
+def outage_drill(body: Drill, _: dict = Depends(admin_only)) -> dict:
+    """Make one bank unreachable for a short while, so anyone can watch what the service does about it.
+
+    The requests fail on our side with the error a down bank gives (`city/client.start_action`); nothing is sent to the
+    city that would not be sent anyway. The drill ends by itself, and the kept requests are then delivered once.
+    """
+    if body.bank not in BANKS:
+        raise HTTPException(400, "Choose one of the five banks.")
+    seconds = start_drill(body.bank, body.seconds)
+    failure(None, None, body.bank, "outage drill started", f"requests to {BANKS[body.bank]} fail for {int(seconds)} s, switched on from the admin panel",
+            handled="each request is kept and sent again under its key; it is delivered once when the drill ends")
+    return {"ok": True, "bank": body.bank, "seconds": int(seconds)}
 
 
 @router.post("/admin/restart")

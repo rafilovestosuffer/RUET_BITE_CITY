@@ -55,12 +55,20 @@ flowchart TD
   A["Same event twice"] --> A1["unique (run, n): second insert is a no-op, still 200"]
   B["Backend restarted mid-run"] --> B1["on start: events left 'new' or 'working' run again,<br/>GET /runs/{run}/inbox fetches what was missed"]
   B1 --> B2["advance(case) is idempotent: every action has its own stored key,<br/>so nothing is sent twice"]
-  C["Bank 503 / 504"] --> C1["same Idempotency-Key retried with backoff;<br/>action stays RETRY and the housekeeping tick tries again"]
+  C["Bank 503 / 504 / no answer"] --> C1["the stored request is sent again under its stored key<br/>by its own task: after 1, 2, then every 3 city minutes"]
+  C1 --> C2["delivered exactly once;<br/>the closing sweep is never held up by a bank that is down"]
+  H["Result never reaches its case"] --> H1["2 city minutes overdue: the action is read from the city<br/>and its result applied"]
+  I["Handling an event fails"] --> I1["event kept, tried again 5 times with a growing pause;<br/>the worker never stops"]
+  J["Two callers, same theft, same second"] --> J1["one lock per run decides: same matter or a new case"]
   D["Freeze rejected"] --> D1["reason stored as a lesson for the run;<br/>next request is corrected (basis, evidence, channel, amount)"]
   E["Rule changes mid-run"] --> E1["new rule card for this run only;<br/>freezes under review are confirmed again"]
-  F["LLM down or out of credit"] --> F1["fallback model, then keyword reader and template texts"]
-  G["Run about to end"] --> G1["7 city minutes left: confirm temporary freezes;<br/>2.5 left: close every open case with its honest outcome"]
+  F["LLM slow, down or out of credit"] --> F1["12 s, then 8 s on a second provider, then keyword reader and fixed texts;<br/>3 failures in a row: model skipped for 45 s"]
+  G["Run about to end"] --> G1["9 city minutes left: confirm temporary freezes; 4: close what is not waiting for a bank;<br/>1.5: close the rest with its honest outcome"]
+  K["A decision turns out wrong"] --> K1["the engine lifts its own freeze; an owner's complaint is checked against the records;<br/>an officer's correction is used in the next similar case"]
 ```
+
+Every one of these is written to the `failures` table with what the service did about it, and shown in the admin panel
+(Overview: "When things went wrong"; Activity and failures: tab Failures).
 
 ## Modules (`backend/app`)
 
@@ -69,6 +77,7 @@ flowchart TD
 | `api/events.py` | The event API: key check, phone removal, store, 200 |
 | `core/pipeline.py` | Exactly-once event storage, routing of messages, catch-up, housekeeping on the city clock |
 | `core/engine.py` | The case engine: `advance(case)` for theft and release cases, action keys, applying results, closing |
+| `core/outbox.py` | Delivery of actions exactly once: re-sending what a bank did not take, reading results that never arrived |
 | `core/trace.py` | Following the stolen amount; signals for and against an account |
 | `core/rules.py` | Which document applies (City Notice 1) and what a freeze under it needs |
 | `core/rulecards.py` | LLM extraction of a rule card from a document (offline, and on `RULE_CHANGE`) |

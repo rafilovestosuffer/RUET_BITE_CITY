@@ -37,3 +37,12 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   statement the bank's document asks for; non-owners get a fixed safe text; actions are retried by the housekeeper with their
   stored key and marked done only after their effects are saved; near the run's end closing texts come from templates.
 - D13 10:52 (locked) The teammate's front end (commit d50cd19) replaces the first one; the server now gives map nodes opaque ids.
+- D14 11:02 (locked) Delivery moved out of the housekeeper's loop into `core/outbox.py`: unsent actions are re-sent under their
+  stored key by their own task (1, 2, then every 3 city minutes, no give-up before the last sweep), overdue results are read
+  from the city, every kind of failed event is retried five times, one lock per run decides "same theft or new case", and the
+  model gets a time budget and a circuit breaker. Why: the first retry code ran inside the loop that also runs the closing
+  sweep (a down bank could delay closing) and gave up after 8 tries, leaving the freeze unrequested. Evidence:
+  `backend/tests/test_resilience.py` (6 tests), restart at 11:07 in the middle of R-39 and R-40 (rows in `failures`).
+  Rejected: a fixed number of tries; retrying inside `advance`. See docs/DECISIONS.md R1-R6.
+- D15 11:08 (provisional) An outage drill in the admin panel (one bank unreachable for at most 90 s, on our side only) so the
+  bank-down path can be run and shown on demand; no local problem had ever produced a 503 or 504.

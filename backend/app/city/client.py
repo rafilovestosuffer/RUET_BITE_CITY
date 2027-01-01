@@ -11,11 +11,27 @@ from typing import Any
 
 import httpx
 
-from ..config import env_city
+from ..config import bank_of_account, env_city
 from ..privacy.redact import scrub
 from ..store import db
 
 MAX_PER_SECOND = 8  # the city allows 10; we stay below it
+
+# Outage drill (admin panel): for a short while, action requests to one bank fail here, before they leave, with the
+# same error a bank that is down gives. It lets anyone watch what the service does about it. It ends by itself and
+# is forgotten on a restart.
+DRILL_MAX_SECONDS = 90
+_drill = {"bank": "", "until": 0.0}
+
+
+def start_drill(bank: str, seconds: float) -> float:
+    seconds = min(max(float(seconds), 5.0), DRILL_MAX_SECONDS)
+    _drill.update(bank=bank, until=time.time() + seconds)
+    return seconds
+
+
+def drill_bank() -> str:
+    return _drill["bank"] if time.time() < _drill["until"] else ""
 
 
 class CityError(Exception):
@@ -171,6 +187,11 @@ class City:
                                idem=f"add-{run_id}-{message_id}")
 
     async def start_action(self, run_id: str, case_id: str, body: dict, idem: str) -> dict:
+        off = drill_bank()
+        if off:
+            held = db.row("SELECT bank FROM freezes WHERE freeze_id=? ORDER BY updated DESC LIMIT 1", (body["freeze_id"],)) if body.get("freeze_id") else None
+            if off in (bank_of_account(body.get("account_id") or ""), (held or {}).get("bank")):
+                raise CityError(503, "BANK_UNAVAILABLE", "outage drill: this bank is switched off for a moment from the admin panel")
         # two quick tries only: the caller holds the case meanwhile, and core/outbox.py keeps sending it until the bank answers
         return await self.call("POST", f"/runs/{run_id}/cases/{case_id}/actions", json=body, idem=idem, tries=2)
 

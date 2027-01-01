@@ -24,7 +24,8 @@ from .records import city_now, failure, step
 
 log = logging.getLogger("outbox")
 OVER = ("CASE_CLOSED", "RUN_FINISHED", "RUN_NOT_FOUND")   # nothing can be delivered after these
-GRACE_MINUTES = 2          # how long a result may be late before we go and read it
+GRACE_MINUTES = 2          # how long a result may be late (city minutes) before we go and read it,
+GRACE_SECONDS = 20         # and never sooner than this in real time: on a fast test clock its event is still on its way
 _running: set[str] = set()
 _not_before: dict[str, float] = {}   # action key -> real time of its next attempt
 
@@ -120,15 +121,15 @@ async def reconcile(run_key: str) -> list[str]:
             except (TypeError, ValueError):
                 continue
             key = "result:" + row["idem"]
-            if late < GRACE_MINUTES or time.time() < _not_before.get(key, 0):
+            if late < GRACE_MINUTES or late * spm < GRACE_SECONDS or time.time() < _not_before.get(key, 0):
                 continue
             _not_before[key] = time.time() + 3 * spm      # look again at most every 3 city minutes
             try:
                 found = await city.action(run_id, row["action_id"])
             except CityError:
                 continue
-            if found.get("result") is None:
-                continue
+            if found.get("result") is None or db.row("SELECT status FROM actions WHERE idem=?", (row["idem"],))["status"] != "SENT":
+                continue      # not finished at the bank yet, or its event was applied while we asked
             case_id = await engine.apply_result(run_key, row["action_id"], found["result"])
             failure(run_key, row["case_id"], None, "result event was not applied", f"{row['type']} {row['action_id']}, {late:.0f} city minutes late",
                     handled="result read from the city and applied to the case")
