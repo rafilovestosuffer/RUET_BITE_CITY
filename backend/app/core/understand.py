@@ -123,6 +123,17 @@ def _story(low: str) -> str:
     return "NOT_STATED"
 
 
+_BANGLISH = {"taka", "amar", "ami", "apnar", "apnara", "theke", "gese", "hoise", "ache", "nai", "koren", "korun", "bhai", "vai", "kisu", "kichu",
+             "ekta", "ekjon", "keno", "ki", "bolen", "diben", "lagbe", "pathaisi", "hajar", "doya", "kore", "khola", "thakbe", "hobe", "korte"}
+
+
+def _language(text: str, low: str) -> str:
+    """Bangla script, Bangla in Latin letters (two or more everyday Banglish words), or English: the reply uses the same."""
+    if re.search(r"[\u0980-\u09ff]", text):
+        return "bn"
+    return "banglish" if len(_BANGLISH & set(re.findall(r"[a-z]+", low))) >= 2 else "en"
+
+
 def fallback_message(text: str) -> dict:
     """Keyword reader used when no model answers. Deliberately cautious."""
     low = text.lower().translate(_BN_DIGITS)
@@ -134,7 +145,10 @@ def fallback_message(text: str) -> dict:
     elif "?" in text or "ki " in low or "কি" in text or "কখন" in text:
         intent = "QUESTION"
     amounts = [int(a.replace(",", "")) for a in re.findall(r"\b\d[\d,]{2,8}\b", low)]
-    return {"intent": intent, "language": "bn" if re.search(r"[\u0980-\u09ff]", text) else "en",
+    # "85 hajar", "1.5 lakh", "৮৫ হাজার": amounts as people say them
+    for number, unit in re.findall(r"(\d+(?:\.\d+)?)\s*(hajar|hazar|hzr|thousand|হাজার|lakh|lac|lokkho|লাখ|লক্ষ)", low):
+        amounts.append(int(float(number) * (1000 if unit in ("hajar", "hazar", "hzr", "thousand", "হাজার") else 100000)))
+    return {"intent": intent, "language": _language(text, low),
             "story": _story(low),
             "transfer_refs": _TX.findall(text), "accounts": _ACCOUNT.findall(text), "amount": max(amounts) if amounts else 0,
             "transfer_count": 0, "speaks_for_someone_else": False, "other_person_name": "", "wants_details_of_an_account": False, "question": text[:200],

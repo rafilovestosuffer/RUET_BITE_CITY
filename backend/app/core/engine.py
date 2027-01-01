@@ -420,6 +420,21 @@ async def _undo_freezes(case: dict, ours: list[dict]) -> list[dict] | None:
     return None if waiting else stuck
 
 
+def _same_theft_elsewhere(case: dict) -> dict | None:
+    """Another case of this run about the same theft: the amount this caller reports, for a person this caller names."""
+    s = case["state"]
+    amount = s.get("claimed_amount") or 0
+    names = {t for n in (s.get("caller_name", ""), s.get("named_victim", "")) for t in n.lower().replace(".", " ").split() if len(t) >= 3}
+    if not amount or not names:
+        return None
+    for other in db.rows("SELECT case_id, state FROM cases WHERE run_key=? AND kind='THEFT' AND case_id<>? ORDER BY opened_at", (case["run_key"], case["case_id"])):
+        o = db.loads(other["state"], {})
+        theirs = {t for n in (o.get("caller_name", ""), o.get("named_victim", "")) for t in n.lower().replace(".", " ").split() if len(t) >= 3}
+        if o.get("transfers") and amount in ({o.get("stolen")} | {t["amount"] for t in o["transfers"].values()}) and names & theirs:
+            return other
+    return None
+
+
 def _covered(case: dict, account: str) -> int:
     """Money already frozen or being frozen on an account by this case."""
     live = db.rows("SELECT amount FROM freezes WHERE run_key=? AND case_id=? AND account_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')",
@@ -812,6 +827,12 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
             await ask(case, "TRANSACTION_ID", "No transfer could be identified from the message.")
             if s.get("asked", {}).get("TRANSACTION_ID") in ("NONE", "LATER"):
                 await ask(case, "AMOUNT_AND_TIME", "The caller has no transfer id; amount and time let us find it in their records.")
+        twin = _same_theft_elsewhere(case)
+        if twin:
+            await close(case, "DUPLICATE", [f"Case {twin['case_id']} already covers this theft: the same amount, reported for the same person.",
+                                            "Nothing is done twice for the same money; that case carries the investigation."],
+                        evidence=list(db.loads(twin["state"], {}).get("transfers", {})))
+            return
         answered = [v for k, v in s.get("asked", {}).items() if k in ("TRANSACTION_ID", "AMOUNT_AND_TIME")]
         waiting = "PENDING" in answered or "LATER" in answered      # LATER: a CALLER_UPDATE may still come
         if force_close or (len(answered) == 2 and not waiting) or (s.get("unknown_refs") and answered and not waiting):
@@ -822,6 +843,18 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         save_case(case)
         return
 
+    if last_call and s.get("map") and s.get("stolen"):
+        # seconds before the run ends: close now from the record we hold. Another trace could outlast the run.
+        m = explain.money_breakdown(case)
+        outcome = "RECOVERED" if m["frozen"] >= m["reported"] > 0 else "PARTIAL" if m["frozen"] > 0 else "LOST"
+        why = [f"Reported: {m['reported']:,} Tk. Frozen for good: {m['frozen']:,} Tk. Taken out as cash: {m['cash']:,} Tk."]
+        for key, text in (("honest", "reached honest receivers and was not frozen"), ("temporary", "is only temporarily held and does not count as saved"),
+                          ("starting", "is in a freeze the bank accepted but that is not yet holding"), ("under_review", "is in a freeze under review after a rule change"),
+                          ("watched", "is still in an account we watched but could not freeze"), ("unknown", "moved on where it could not be followed")):
+            if m[key]:
+                why.append(f"{m[key]:,} Tk {text}.")
+        await close(case, outcome, why + ["Closed at the end of the run from the record as it stood."])
+        return
     seeds = list(s["transfers"].values())
     s["stolen"] = sum(t["amount"] for t in seeds)
     for f in s.get("files", []):   # judged again whenever the reported transfers change (or were not known yet)
