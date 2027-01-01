@@ -1,0 +1,2 @@
+# Shell hooks must keep LF line endings on Windows clones, or sh cannot run them.
+tools/git-hooks/*.sh text eol=lf
