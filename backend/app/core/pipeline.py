@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 
 from ..city.client import CityError, city, city_tag
@@ -11,6 +12,7 @@ from ..store import db
 from . import engine, explain, outbox
 from .records import failure, load_case, new_case, note_city_time, save_case, step
 from .rulecards import extract_card
+from .rules import unread_card
 from .files import pdf_to_text_or_images
 from .understand import read_message
 
@@ -119,9 +121,14 @@ def protect_codes(event: dict) -> dict:
     if event.get("kind") == "CALLER_UPDATE" and event.get("info") == "ONE_TIME_CODE":
         return {**event, "text": hide_codes(event.get("text", ""))}
     if event.get("kind") == "ACTION_RESULT" and isinstance(event.get("result"), dict) and "text" in event["result"]:
-        asked = db.row("SELECT body FROM actions WHERE action_id=? ORDER BY created DESC LIMIT 1", (event.get("action_id"),))
-        if asked and db.loads(asked["body"], {}).get("info") == "ONE_TIME_CODE":
-            return {**event, "result": {**event["result"], "text": hide_codes(event["result"]["text"])}}
+        # the action is looked up within this city and run: action ids repeat from run to run
+        asked = db.row("SELECT body FROM actions WHERE action_id=? AND run_key LIKE ? ORDER BY created DESC LIMIT 1",
+                       (event.get("action_id"), f"{city_tag()}:{event.get('run_id')}:%"))
+        text = event["result"]["text"] or ""
+        bare_code = asked is None and len(text) <= 24 and re.fullmatch(r"\D{0,12}[\d০-৯]{4,8}\D{0,8}", text.strip())
+        if (asked and db.loads(asked["body"], {}).get("info") == "ONE_TIME_CODE") or bare_code:
+            # also when the result overtook our record of the action and the answer is nothing but a short number
+            return {**event, "result": {**event["result"], "text": hide_codes(text)}}
     return event
 
 
@@ -135,6 +142,9 @@ async def handle(run_key: str, n: int) -> None:
             await city.connect(run_id, event["bank"], event["token"])
             db.run("INSERT INTO banks (bank_id, name) VALUES (?,?) ON CONFLICT DO NOTHING", (event["bank"], event.get("name", event["bank"])))
         elif kind == "RUN_STARTED":
+            # a run id can be used again by a later run: nothing cached under it may be carried over
+            for key in [k for k in city._cache if k.startswith(f"{city_tag()}:{run_id}:")]:
+                city._cache.pop(key, None)
             db.run("UPDATE runs SET status='RUNNING', starts_at=?, ends_at=?, spm=? WHERE run_key=?",
                    (event["starts_at"], event["ends_at"], event["seconds_per_minute"], run_key))
         elif kind == "MESSAGE":
@@ -227,7 +237,7 @@ async def on_message(run_key: str, m: dict) -> None:
     known = db.row("SELECT handled, case_id FROM messages WHERE run_key=? AND message_id=?", (run_key, m["id"]))
     if known["handled"]:
         return
-    if known["case_id"]:   # we stopped after opening its case (a restart): carry on with the case, do not start again
+    if known["case_id"] and load_case(run_key, known["case_id"]):   # we stopped after opening its case: carry on with it
         db.run("UPDATE messages SET handled='case' WHERE run_key=? AND message_id=?", (run_key, m["id"]))
         await advance(run_key, known["case_id"])
         return
@@ -344,7 +354,7 @@ async def _theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> s
         db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (existing["case_id"], run_key, m["id"]))
         await advance(run_key, existing["case_id"])
         return "added"
-    case_id = await city.open_case(run_id, [m["id"]])
+    case_id = await _open_city_case(run_id, m["id"])
     db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
     state = {"language": read.get("language", "en"), "story": read.get("story", "NOT_STATED"), "claimed_refs": refs,
              "claimed_amount": read.get("amount") or 0, "claimed_count": read.get("transfer_count") or 0, "caller_accounts": customer.get("accounts", []), "messages": [m["id"]],
@@ -378,8 +388,15 @@ async def _release_intake(run_key: str, m: dict, read: dict) -> str:
     if open_case:
         try:
             await city.add_message(run_id, open_case["case_id"], m["id"])
-        except CityError:
-            pass
+        except CityError as exc:
+            if exc.code != "MESSAGE_IN_CASE":
+                raise          # a bank or the city did not answer: the event fails visibly and is tried again
+        db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (open_case["case_id"], run_key, m["id"]))
+        async with engine.lock_for(run_key, open_case["case_id"]):
+            case = load_case(run_key, open_case["case_id"])
+            if m["id"] not in case["state"].setdefault("messages", []):
+                case["state"]["messages"].append(m["id"])
+                save_case(case)
         step(run_key, open_case["case_id"], "Another message from the same customer was added", read.get("summary", ""), message_id=m["id"], banks=[m["bank"]])
         return "added"
     frozen, foreign = [], [a for a in read.get("accounts", []) if a not in own]
@@ -399,7 +416,7 @@ async def _release_intake(run_key: str, m: dict, read: dict) -> str:
                       if frozen or foreign else "None of the caller's accounts has a freeze."], message_id=m["id"], banks=[m["bank"]])
         return "reply"
     target = max(mine, key=lambda f: f["amount"])
-    case_id = await city.open_case(run_id, [m["id"]])
+    case_id = await _open_city_case(run_id, m["id"])
     db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
     state = {"language": lang, "freeze": {k: target.get(k) for k in ("freeze_id", "account_id", "amount", "kind", "basis", "bank", "view")},
              "caller_accounts": own, "caller_owns": target["owned"], "messages": [m["id"]]}
@@ -414,6 +431,20 @@ async def _release_intake(run_key: str, m: dict, read: dict) -> str:
          unsure=[] if target["owned"] else ["who owns the account"], message_id=m["id"], banks=case["banks"])
     await advance(run_key, case_id)
     return "case"
+
+
+async def _open_city_case(run_id: str, message_id: str) -> str:
+    """Open the city's case for a message, or find the one it already has.
+
+    If we stopped between the city's answer and our own record, the city says MESSAGE_IN_CASE and names the case:
+    that case is adopted, and no second one is opened.
+    """
+    try:
+        return await city.open_case(run_id, [message_id])
+    except CityError as exc:
+        if exc.code == "MESSAGE_IN_CASE" and exc.body.get("case_id"):
+            return exc.body["case_id"]
+        raise
 
 
 async def on_caller_update(run_key: str, event: dict) -> None:
@@ -437,13 +468,13 @@ async def on_rule_change(run_key: str, event: dict) -> None:
         except CityError:
             pass
     card = await extract_card(doc, text, images, {"run_key": run_key})
-    if card is None:   # no model: keep the old card's shape but under the new document id, and say so
-        old = db.row("SELECT card FROM rule_cards WHERE doc_id=?", (event["withdrawn"],))
-        card = db.loads(old["card"], {}) if old else {}
-        for part in ("freeze", "confirm"):
-            if card.get(part, {}).get("basis_to_cite"):
-                card[part]["basis_to_cite"] = doc["id"]
-        failure(run_key, None, event["bank"], "rule change read without a model", doc["id"])
+    unread = card is None
+    if unread:
+        # The old document is withdrawn from this moment whatever happens. If the new one cannot be read, it allows NOTHING
+        # until it is read: copying the old permissions under the new id would be inventing a rule. It is read again shortly.
+        card = unread_card(doc["id"])
+        failure(run_key, None, event["bank"], "replacement document could not be read", f"{doc['id']} replaces {event['withdrawn']}; it allows nothing until read")
+        spawn(_read_rule_again(run_key, event, text, images))
     db.run("INSERT INTO rule_overrides (run_key, doc_id, withdrawn, issuer, card, document, at) VALUES (?,?,?,?,?,?,?)"
            " ON CONFLICT (run_key, doc_id) DO UPDATE SET withdrawn=excluded.withdrawn, card=excluded.card, document=excluded.document, at=excluded.at",
            (run_key, doc["id"], event["withdrawn"], doc.get("issuer", event["bank"]), db.dumps(card),
@@ -460,9 +491,28 @@ async def on_rule_change(run_key: str, event: dict) -> None:
              reasons=["The change belongs to this run only.", "A freeze made under the old rule must be confirmed again under the new one."],
              basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
         await advance(run_key, case_id)
-    if not cases:
-        step(run_key, None, f"{event['bank']} replaced {event['withdrawn']} with {doc['id']}", "rule card rebuilt for this run",
-             basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
+    if not cases or unread:
+        step(run_key, None, f"{event['bank']} replaced {event['withdrawn']} with {doc['id']}",
+             "the new document could not be read yet: it allows nothing until it is" if unread else "rule card rebuilt for this run",
+             reasons=[f"{event['withdrawn']} is withdrawn for this run from now on."] + (["No permission is carried over from the withdrawn document."] if unread else []),
+             unsure=["what the new document allows"] if unread else [], basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
+
+
+async def _read_rule_again(run_key: str, event: dict, text: str, images: list) -> None:
+    """A replacement document that could not be read is tried again (10 s, 30 s, 60 s); on success the cases it touches move on."""
+    doc = event["document"]
+    for wait in (10, 30, 60):
+        await asyncio.sleep(wait)
+        card = await extract_card(doc, text, images, {"run_key": run_key})
+        if card is None:
+            continue
+        db.run("UPDATE rule_overrides SET card=? WHERE run_key=? AND doc_id=?", (db.dumps(card), run_key, doc["id"]))
+        step(run_key, None, f"Read {doc['id']} on a later attempt", "rule card built for this run", basis=doc["id"], banks=[event["bank"]], detail={"card": card})
+        for c in db.rows("SELECT DISTINCT case_id FROM freezes WHERE run_key=? AND bank=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (run_key, event["bank"])):
+            await advance(run_key, c["case_id"])
+        for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN' AND banks LIKE ?", (run_key, f'%"{event["bank"]}"%')):
+            await advance(run_key, c["case_id"])
+        return
 
 
 # ---- housekeeping on the city clock -------------------------------------------------------------

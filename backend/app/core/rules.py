@@ -31,6 +31,19 @@ def load_prepared_cards() -> int:
     return db.row("SELECT COUNT(*) AS c FROM rule_cards")["c"]
 
 
+def unread_card(doc_id: str) -> dict:
+    """The card of a document we could not read: it gives no permission of any kind. A withdrawn rule is never copied forward."""
+    off = {"applies": False}
+    return {"doc_type": "OTHER", "unread": True, "topics": [],
+            "summary": f"{doc_id} replaced an earlier document during this run and could not be read yet; until it is, it allows nothing.",
+            "freeze": {**off, "temporary": False, "needs_trace": True, "needs_account_check": False, "needs_statement": False,
+                       "police_report_above": -1, "approval_above": -1, "max_per_request": -1, "several_requests_allowed": False,
+                       "one_request_per_account_per_case": False, "temporary_minutes": -1, "renewable": False, "basis_to_cite": ""},
+            "confirm": {**off, "police_report_above": -1, "basis_to_cite": ""},
+            "release": {**off, "needs_account_check": False, "needs_trace_of_frozen_payment": False, "needs_statement_of_source": False, "conditions": ""},
+            "channel": {**off, "value": "", "from_time": "", "to_time": ""}, "activity": []}
+
+
 def _library(run_key: str | None) -> list[dict]:
     """Every document with its card as it stands in this run."""
     docs = {r["doc_id"]: {**r, "card": db.loads(r["card"], {})} for r in db.rows(
@@ -41,7 +54,7 @@ def _library(run_key: str | None) -> list[dict]:
             doc = db.loads(o["document"], {})
             docs[o["doc_id"]] = {"doc_id": o["doc_id"], "issuer": doc.get("issuer", o["issuer"]), "title": doc.get("title", ""),
                                  "effective": doc.get("effective", ""), "replaces": doc.get("replaces") or o["withdrawn"],
-                                 "card": db.loads(o["card"], {})}
+                                 "card": db.loads(o["card"], {}), "text": doc.get("text", ""), "changed_in_run": True}
     return list(docs.values())
 
 

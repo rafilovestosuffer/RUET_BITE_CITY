@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import officer_only
+from ..core.rules import _library as rules_library
 from ..core.rules import in_force
 from ..store import db
 from .views import case_detail, case_rows
@@ -76,18 +77,22 @@ def remove_notice(notice_id: int, user: dict = Depends(officer_only)) -> dict:
 
 
 @router.get("/documents")
-def documents(user: dict = Depends(officer_only)) -> list[dict]:
+def documents(run: str | None = None, user: dict = Depends(officer_only)) -> list[dict]:
     """The bank's own documents in force today. Read only: documents are changed by the bank through the city, not here."""
-    today = time.strftime("%Y-%m-%d")
-    live = {d["doc_id"] for d in in_force(user["bank_id"], today) + in_force("CITY", today)}
-    rows = db.rows("SELECT d.doc_id, d.issuer, d.title, d.effective, d.replaces, d.text, c.card FROM documents d JOIN rule_cards c USING (doc_id)"
-                   " WHERE d.issuer IN (?, 'CITY') ORDER BY d.issuer, d.effective DESC", (user["bank_id"],))
+    # As the documents stand in the chosen run: on that run's city date, with the rule changes made in it.
+    chosen = db.row("SELECT run_key, starts_at FROM runs WHERE run_key=?", (run,)) if run else None
+    run_key, today = (chosen["run_key"], (chosen["starts_at"] or "")[:10] or time.strftime("%Y-%m-%d")) if chosen else (None, time.strftime("%Y-%m-%d"))
+    live = {d["doc_id"] for d in in_force(user["bank_id"], today, run_key) + in_force("CITY", today, run_key)}
+    texts = {r["doc_id"]: r["text"] for r in db.rows("SELECT doc_id, text FROM documents WHERE issuer IN (?, 'CITY')", (user["bank_id"],))}
+    base = [d for d in rules_library(None) if d["issuer"] in (user["bank_id"], "CITY")]
+    changed = [d for d in rules_library(run_key) if d.get("changed_in_run") and d["issuer"] in (user["bank_id"], "CITY")] if run_key else []
+    rows = sorted(({**d, "text": d.get("text") or texts.get(d["doc_id"], "")} for d in base + changed), key=lambda d: (d["issuer"], d["effective"]), reverse=True)
     out = []
     for r in rows:
-        card = db.loads(r["card"], {})
+        card = r["card"]
         used_for = [k for k in ("freeze", "confirm", "release", "channel") if (card.get(k) or {}).get("applies")] if r["issuer"] != "CITY" else []
         out.append({"doc_id": r["doc_id"], "issuer": r["issuer"], "title": r["title"], "effective": r["effective"], "replaces": r["replaces"],
-                    "in_force": r["doc_id"] in live, "summary": card.get("summary", ""), "doc_type": card.get("doc_type"),
+                    "in_force": r["doc_id"] in live, "changed_in_run": bool(r.get("changed_in_run")), "unread": bool(card.get("unread")), "summary": card.get("summary", ""), "doc_type": card.get("doc_type"),
                     "used_for": used_for or ["answering questions only"], "text": r["text"] or "(scanned document: see the summary)"})
     return out
 

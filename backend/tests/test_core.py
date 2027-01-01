@@ -375,3 +375,108 @@ def test_a_transfer_named_only_in_an_attachment_does_not_enlarge_the_theft():
     # and the file cannot verify itself through a transfer it brought in: TX-2 is not part of the case
     assert engine.judge_file({"kind": "POLICE_REPORT", "transfer_refs": ["TX-2"], "amount": 8000}, s)[0] == "UNRELATED"
     assert engine.judge_file({"kind": "POLICE_REPORT", "transfer_refs": ["TX-1"], "amount": 13000}, s)[0] == "CONTRADICTORY"
+
+
+def test_a_replacement_rule_that_cannot_be_read_allows_nothing():
+    """The withdrawn document's permissions are never copied under the new id."""
+    from app.core import pipeline
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen, starts_at) VALUES ('t:R-10:1', 't', 'R-10', 1, 0, '2027-01-01T23:00:00+06:00') ON CONFLICT DO NOTHING")
+    assert rules.policy_for("DOEL", TODAY, "t:R-10:1").permanent["basis"] == "DW-C11"
+
+    async def no_model(*args, **kwargs):
+        return None
+
+    spawned = []
+    real_extract, real_spawn = pipeline.extract_card, pipeline.spawn
+    pipeline.extract_card, pipeline.spawn = no_model, lambda coro: (spawned.append(1), coro.close())
+    try:
+        asyncio.run(pipeline.on_rule_change("t:R-10:1", {"bank": "DOEL", "withdrawn": "DW-C11", "at": "2027-01-01T23:20:00+06:00", "freezes_under_review": [],
+                                                          "document": {"id": "DW-C12", "issuer": "DOEL", "title": "Circular 12", "issued": "2027-01-01",
+                                                                       "effective": "2027-01-01", "replaces": "DW-C11", "body": "New freezes are suspended."}}))
+    finally:
+        pipeline.extract_card, pipeline.spawn = real_extract, real_spawn
+    policy = rules.policy_for("DOEL", TODAY, "t:R-10:1")
+    assert policy.permanent is None or policy.permanent["basis"] not in ("DW-C11", "DW-C12")     # neither the withdrawn rule nor a copy of it
+    assert not rules.plan_freeze(policy, 5000, {rules.TRACE}, "23:30").basis in ("DW-C11", "DW-C12")
+    assert spawned == [1]                                                                         # it is read again later
+    assert rules.policy_for("DOEL", TODAY, None).permanent["basis"] == "DW-C11"                   # other runs are untouched
+    assert any(d.get("text") == "New freezes are suspended." for d in rules._library("t:R-10:1") if d["doc_id"] == "DW-C12")
+
+
+def test_a_reversal_the_bank_refuses_is_reported_as_still_frozen():
+    from app.core import engine
+    from app.core.records import load_case, new_case
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen, starts_at, ends_at, spm) VALUES ('t:R-11:1', 't', 'R-11', 1, 0, '2027-01-01T23:00:00+06:00', '2027-01-02T00:30:00+06:00', 9) ON CONFLICT DO NOTHING")
+    case = new_case("t:R-11:1", "K-1", "THEFT", "BCB", "C-1", {"language": "en", "caller_owns": True, "story": "GOODS_DISPUTE", "stories": ["GOODS_DISPUTE"],
+                    "transfers": {"TX-1": {"ref": "TX-1", "amount": 5000, "at": "2027-01-01T23:00:00+06:00", "from_account": "BC-1", "from_bank": "BCB", "to_account": "BC-2", "to_bank": "BCB"}}}, "")
+    db.run("INSERT INTO freezes (run_key, freeze_id, case_id, account_id, bank, amount, kind, status, evidence) VALUES ('t:R-11:1','FZ-1','K-1','BC-2','BCB',5000,'PERMANENT','ACTIVE',?)", (db.dumps(["TX-1"]),))
+    sent, closed = [], []
+
+    class Bank:
+        async def transfer(self, run_id, ref):
+            return None
+
+        async def account_transfers(self, run_id, account, since=None):
+            return []
+
+        async def start_action(self, run_id, case_id, body, idem):
+            sent.append(body)
+            return {"action_id": f"A-{len(sent)}", "ready_at": "2027-01-01T23:12:00+06:00"}
+
+        async def close_case(self, run_id, case_id, outcome, to_caller, to_bank, evidence):
+            closed.append((outcome, to_bank))
+            return {}
+
+    async def play():
+        await engine.advance("t:R-11:1", "K-1")                                            # asks for the reversal, does not close
+        assert [b["type"] for b in sent] == ["RELEASE_FREEZE"] and not closed
+        await engine.apply_result("t:R-11:1", "A-1", {"status": "REJECTED", "reason": "EVIDENCE_MISSING"})
+        await engine.advance("t:R-11:1", "K-1")                                            # nothing new to show: the refusal is final
+
+    real, real_ask = engine.city, engine.explain.ask_json
+
+    async def no_model(*args, **kwargs):
+        return None
+
+    engine.city, engine.explain.ask_json = Bank(), no_model
+    try:
+        asyncio.run(play())
+    finally:
+        engine.city, engine.explain.ask_json = real, real_ask
+    case = load_case("t:R-11:1", "K-1")
+    assert closed and closed[0][0] == "REJECTED" and "STILL IN PLACE" in closed[0][1]      # the bank is told plainly
+    assert case["urgent"] == 1 and case["state"]["undo"]["FZ-1"]["status"] == "REFUSED"
+    assert db.row("SELECT status FROM freezes WHERE run_key='t:R-11:1'")["status"] == "ACTIVE"   # never shown as lifted
+    assert len(sent) == 1                                                                   # not asked twice with the same evidence
+
+
+def test_the_money_breakdown_never_overlaps_and_never_invents_a_cash_out():
+    from app.core.explain import money_breakdown
+    from app.core.records import new_case
+    from app.store import db
+
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES ('t:R-12:1', 't', 'R-12', 1, 0) ON CONFLICT DO NOTHING")
+    nodes = [{"account": "A", "bank": "NEON", "resting": 3374, "frozen": 3374, "decision": "FREEZE", "cash_out": 0},
+             {"account": "B", "bank": "OHB", "resting": 46201, "frozen": 46201, "decision": "FREEZE", "cash_out": 0},
+             {"account": "C", "bank": "OHB", "resting": 70, "frozen": 0, "decision": "NO_FREEZE", "cash_out": 0},
+             {"account": "D", "bank": "NEON", "resting": 355, "frozen": 0, "decision": "WATCH", "cash_out": 0}]
+    case = new_case("t:R-12:1", "K-1", "THEFT", "BCB", "C-1", {"stolen": 50000, "map": {"nodes": nodes, "edges": []}}, "")
+    for fid, amount in (("F1", 3374), ("F2", 46201)):
+        db.run("INSERT INTO freezes (run_key, freeze_id, case_id, account_id, bank, amount, kind, status) VALUES ('t:R-12:1',?,?,?,?,?,'PERMANENT','ACTIVE')", (fid, "K-1", "X", "NEON", amount))
+    m = money_breakdown(case)
+    assert (m["frozen"], m["honest"], m["watched"], m["cash"], m["unknown"]) == (49575, 70, 355, 0, 0)
+    assert m["frozen"] + m["honest"] + m["watched"] + m["cash"] + m["unknown"] == m["reported"] == 50000
+
+
+def test_more_phone_formats_and_a_bare_code_that_overtook_its_action():
+    from app.core.pipeline import protect_codes
+    for number in ("phone-01712345678", "017/1234/5678", "+880_1712_345678"):
+        assert MASK in mask_text(number), number
+    event = protect_codes({"kind": "ACTION_RESULT", "run_id": "R-99", "action_id": "A-unknown", "result": {"status": "AVAILABLE", "text": "569847"}})
+    assert "569847" not in event["result"]["text"]
+    kept = protect_codes({"kind": "ACTION_RESULT", "run_id": "R-99", "action_id": "A-unknown", "result": {"status": "AVAILABLE", "text": "ami 85000 taka pathaisi rat 11tar dike, bujhte parini"}})
+    assert "85000" in kept["result"]["text"]                       # an ordinary answer is not mistaken for a code

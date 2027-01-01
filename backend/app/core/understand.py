@@ -7,6 +7,7 @@ keeps the service running.
 import re
 
 from ..llm.gateway import ask_json, image_part
+from ..privacy.redact import mask_text
 from .files import pdf_to_text_or_images
 
 _STR = {"type": "string"}
@@ -142,6 +143,7 @@ async def read_statement(asked: str, text: str, ctx: dict) -> dict:
 async def read_file(pdf: bytes, ctx: dict) -> dict:
     """Read a caller's PDF. A text layer is read directly; a scan goes to the vision model."""
     text, images = pdf_to_text_or_images(pdf)
+    text = mask_text(text)          # phone numbers in a file's text layer never reach the model (a scanned page cannot be masked)
     user: str | list = text[:6000]
     if images:
         user = [{"type": "text", "text": "Scanned pages follow."}] + [image_part(png) for png in images]

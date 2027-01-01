@@ -8,9 +8,9 @@ import re
 from typing import Any
 
 _D = r"[\dX০-৯]"
-_SEP = r"[\s.()-]{0,2}"
-_PHONE = re.compile(
-    rf"(?<![\w-])(?:(?:\+|00)?(?:88|৮৮){_SEP})?[0০]?{_SEP}[1১][3-9X৩-৯](?:{_SEP}{_D}){{8}}(?!{_D})"
+_SEP = r"[\s.()/_-]{0,2}"
+_PHONE = re.compile(      # not inside a longer number, and not the digits of an id such as TX-0171234567
+    rf"(?<![\d০-৯])(?<![A-Z]-)(?:(?:\+|00)?(?:88|৮৮){_SEP})?[0০]?{_SEP}[1১][3-9X৩-৯](?:{_SEP}{_D}){{8}}(?!{_D})"
 )
 MASK = "[phone removed]"
 _PHONE_KEYS = {"phone", "mobile", "msisdn"}

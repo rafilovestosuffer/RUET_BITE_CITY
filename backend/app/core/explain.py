@@ -33,8 +33,8 @@ NOT_OWNER = {
 }
 OUTCOME_LINE = {
     "RECOVERED": "All of the reported money has been frozen.",
-    "PARTIAL": "Part of the reported money has been frozen; the rest had already moved or been withdrawn.",
-    "LOST": "We could not freeze the money: it had already been moved or withdrawn before a freeze could take effect.",
+    "PARTIAL": "Part of the reported money has been frozen; the rest could not be frozen.",
+    "LOST": "We could not freeze the money before it left the accounts we could act on.",
     "REJECTED": "We could not act on this request.",
     "DUPLICATE": "This matter is already being handled in an earlier report.",
     "RELEASED": "The freeze on your account has been lifted.",
@@ -47,15 +47,15 @@ OUTCOME_TEXT = {      # fixed texts for when no model is used (end of a run, pro
            "PARTIAL": OUTCOME_LINE["PARTIAL"] + " Please file a police report and keep the transfer id.",
            "LOST": OUTCOME_LINE["LOST"] + " Please file a police report; your bank can advise you further."},
     "bn": {"RECOVERED": "আপনার অভিযোগের পুরো টাকা ফ্রিজ করা হয়েছে। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন; টাকা ফেরত দেবে ব্যাংক।",
-           "PARTIAL": "আপনার অভিযোগের টাকার একটি অংশ ফ্রিজ করা গেছে; বাকিটা আগেই সরে গেছে বা তুলে নেওয়া হয়েছে। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন।",
-           "LOST": "দুঃখিত, টাকা ফ্রিজ করা যায়নি: আমরা ব্যবস্থা নেওয়ার আগেই তা সরে গেছে বা তুলে নেওয়া হয়েছে। থানায় জিডি করুন।",
+           "PARTIAL": "আপনার অভিযোগের টাকার একটি অংশ ফ্রিজ করা গেছে; বাকিটা ফ্রিজ করা যায়নি। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন।",
+           "LOST": "দুঃখিত, টাকা ফ্রিজ করা যায়নি: আমরা ব্যবস্থা নেওয়ার আগেই তা সরে গেছে। থানায় জিডি করুন।",
            "REJECTED": "এই অনুরোধে আমরা ব্যবস্থা নিতে পারিনি। ব্যাংকের রেকর্ডে চুরির প্রমাণ মেলেনি; নতুন তথ্য থাকলে ব্যাংকে জানান।",
            "DUPLICATE": "এই বিষয়টি আগের একটি অভিযোগেই দেখা হচ্ছে।",
            "RELEASED": "আপনার অ্যাকাউন্টের ফ্রিজ তুলে নেওয়া হয়েছে।",
            "RELEASE_REFUSED": "আপাতত ফ্রিজ বহাল থাকছে। রেকর্ড আপনার ব্যাখ্যাকে সমর্থন করলে ব্যাংকে কাগজপত্রসহ আবার আবেদন করুন।"},
     "banglish": {"RECOVERED": "Apnar report kora puro taka freeze kora hoyeche. Thanay GD korun ebong transfer id rekhe din; taka ferot debe bank.",
-                 "PARTIAL": "Apnar report kora takar ekta ongsho freeze kora geche; bakita agei shore geche ba tule neya hoyeche. Thanay GD korun ebong transfer id rekhe din.",
-                 "LOST": "Dukkhito, taka freeze kora jayni: amra bebostha neyar agei ta shore geche ba tule neya hoyeche. Thanay GD korun.",
+                 "PARTIAL": "Apnar report kora takar ekta ongsho freeze kora geche; bakita freeze kora jayni. Thanay GD korun ebong transfer id rekhe din.",
+                 "LOST": "Dukkhito, taka freeze kora jayni: amra bebostha neyar agei ta shore geche. Thanay GD korun.",
                  "REJECTED": "Ei onurodhe amra bebostha nite parini. Bank er record e churir proman meleni; notun tothyo thakle bank e janan.",
                  "DUPLICATE": "Ei bishoyti ager ekta report ei dekha hocche.",
                  "RELEASED": "Apnar account er freeze tule neya hoyeche.",
@@ -63,21 +63,42 @@ OUTCOME_TEXT = {      # fixed texts for when no model is used (end of a run, pro
 }
 
 
-def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> str:
+def money_breakdown(case: dict) -> dict:
+    """Where the reported money is, in categories that do not overlap. Every text and screen is built from this one breakdown."""
     s = case["state"]
+    rows = db.rows("SELECT amount, kind, status FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))
+    nodes = s.get("map", {}).get("nodes", [])
+    held = lambda kind, status: sum(r["amount"] for r in rows if r["kind"] == kind and r["status"] == status)  # noqa: E731
+    out = {"reported": s.get("stolen") or sum(t["amount"] for t in s.get("transfers", {}).values()),
+           "frozen": held("PERMANENT", "ACTIVE"),
+           "temporary": held("TEMPORARY", "ACTIVE") + held("TEMPORARY", "STARTING"),
+           "starting": held("PERMANENT", "STARTING"),
+           "under_review": sum(r["amount"] for r in rows if r["status"] == "UNDER_REVIEW"),
+           "released": sum(r["amount"] for r in rows if r["status"] == "RELEASED"),
+           "cash": sum(n.get("cash_out", 0) for n in nodes),
+           "honest": sum(n.get("resting", 0) for n in nodes if n.get("decision") == "NO_FREEZE"),
+           "watched": sum(max(n.get("resting", 0) - n.get("frozen", 0), 0) for n in nodes if n.get("decision") in ("FREEZE", "WATCH"))}
+    accounted = sum(out[k] for k in ("frozen", "temporary", "starting", "under_review", "cash", "honest", "watched"))
+    out["unknown"] = max(out["reported"] - accounted, 0)       # moved on where we could not follow, or not yet traced
+    return out
+
+
+def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> str:
+    s, m = case["state"], money_breakdown(case)
     lines = [f"Outcome: {outcome}. {OUTCOME_LINE[outcome]}"] + [f"Reason: {r}" for r in reasons[:5]]
     for tx in s.get("transfers", {}).values():
         lines.append(f"Reported transfer {tx['ref']}: {tx['amount']:,} Tk at {tx['at'][11:16]}.")
-    frozen = db.rows("SELECT bank, amount, kind, status FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE')",
-                     (case["run_key"], case["case_id"]))
-    for f in frozen:
-        lines.append(f"Frozen: {f['amount']:,} Tk at bank {f['bank']} ({f['kind'].lower()}).")
-    cash = sum(n.get("cash_out", 0) for n in s.get("map", {}).get("nodes", []))
-    if cash:
-        lines.append(f"Already withdrawn as cash before we could act: {cash:,} Tk.")
+    if case["kind"] == "THEFT" and m["reported"]:
+        lines.append("Where the reported money is now (say these exactly; do not say money was withdrawn unless a cash figure is given):")
+        for key, text in (("frozen", "frozen for good at the banks"), ("temporary", "held by a temporary freeze that is not yet confirmed"),
+                          ("starting", "accepted by the bank but not yet holding"), ("under_review", "under review after a rule change"),
+                          ("cash", "taken out as cash before we could act"), ("honest", "with honest receivers, so it was not frozen"),
+                          ("watched", "still in an account we watch but could not freeze"), ("unknown", "moved on where it could not be followed")):
+            if m[key]:
+                lines.append(f"- {m[key]:,} Tk {text}.")
     if unsure:
         lines.append("Not certain: " + "; ".join(unsure[:3]))
-    lines.append("Returning frozen money to its owner is done by the bank, not by this service.")
+    lines.append("A freeze holds the money; it is not a refund. Returning it to its owner is done by the bank, not by this service.")
     first = db.row("SELECT text FROM messages WHERE run_key=? AND case_id=? ORDER BY at LIMIT 1", (case["run_key"], case["case_id"]))
     if first:
         lines.append("The customer's own words (answer in the same language and script): " + first["text"][:300])
@@ -151,7 +172,7 @@ async def answer_question(run_key: str, bank: str, text: str, read: dict, own_ac
     docs = for_questions(bank, city_date, run_key) + in_force("CITY", city_date, run_key)
     texts = {r["doc_id"]: r["text"] for r in db.rows("SELECT doc_id, text FROM documents")}
     for d in docs:
-        d["text"] = texts.get(d["doc_id"], "")
+        d["text"] = d.get("text") or texts.get(d["doc_id"], "")     # a document changed in this run carries its own text
     words = _words(read.get("search_terms", []) + [read.get("question", "")])
     best = sorted(docs, key=lambda d: (-_score(d, words), d["effective"]))[:4]
     # short notices are what customers ask about most (hours, offers, closures): the newest ones are always included

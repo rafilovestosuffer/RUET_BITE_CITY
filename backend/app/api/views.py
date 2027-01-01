@@ -5,6 +5,7 @@ sees only the bank, the amount and the status, because that is all it needs to d
 """
 import re
 
+from ..core.explain import money_breakdown
 from ..llm.gateway import case_cost
 from ..store import db
 
@@ -128,6 +129,7 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
                      "message_to_caller": c["message_to_caller"] if bank is None or c["bank"] == bank else None,
                      "report_to_bank": _mask_foreign(c["report_to_bank"], bank) if bank is None or c["bank"] == bank else
                      (f"Outcome: {c['outcome']}. The full report went to the bank the customer wrote through; your bank's part is in the steps above." if c["outcome"] else None)},
+            "money": money_breakdown({"run_key": run_key, "case_id": case_id, "kind": c["kind"], "state": state}) if bank is None or c["bank"] == bank else None,
             "steps": steps, "messages": messages, "freezes": freezes, "map": graph, "corrections": corrections,
             "scope_note": None if bank is None else
             "You see this case because it involves your bank. Steps, accounts and messages of other banks are shown in reduced form: "
