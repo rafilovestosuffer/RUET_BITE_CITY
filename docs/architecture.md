@@ -48,6 +48,33 @@ sequenceDiagram
   S->>C: close case (outcome, message to caller, report to bank, evidence)
 ```
 
+## How a message is routed
+
+```mermaid
+flowchart TD
+  M["POST /events (MESSAGE)<br/>phone numbers removed, stored, 200 answered"] --> R["The message text is read into claims<br/>(model, or keyword rules when no model answers)"]
+  R --> I{"Intent"}
+  I -- "SPAM or OTHER" --> S["Short reply, no case<br/>(with a transfer id in the bank's form it is handled as a theft report)"]
+  I -- "QUESTION" --> Q["Answered from the bank's notices first,<br/>then its documents in force"]
+  I -- "RELEASE_REQUEST" --> L["A freeze the caller may ask about: release case,<br/>identity and records checked (City Notice 2)<br/>None: a reply, no case"]
+  L --> L1["RELEASED"]
+  L --> L2["RELEASE_REFUSED"]
+  I -- "THEFT_REPORT" --> D{"Same theft as an earlier case?"}
+  D -- "yes, still open" --> J["Message joins that case"]
+  D -- "yes, already closed" --> U["DUPLICATE"]
+  D -- "no" --> T["Theft case opened, attached files read,<br/>transfer looked up, money traced"]
+  T -- "quarrel over goods, sent by mistake,<br/>or an honest receiver" --> X["REJECTED"]
+  T -- "stolen money rests in an account" --> P{"Rule card: what is missing?"}
+  P -- "a proof" --> A["Ask the caller for the statement<br/>or the police report"]
+  P -- "an approval" --> E["ESCALATE: ask the bank first,<br/>above its limit"]
+  A --> P
+  E --> P
+  P -- "nothing" --> F["Freeze request for the stolen amount"]
+  F -- "temporary" --> C["Confirmed when the proof is complete"]
+  F -- "permanent" --> O["RECOVERED, PARTIAL or LOST"]
+  C --> O
+```
+
 ## What happens when things go wrong
 
 ```mermaid
