@@ -33,6 +33,14 @@ def breaker_open() -> bool:
     return time.time() < _skip_until
 
 
+def skip_for(seconds: float) -> float:
+    """Model outage drill (admin panel): behave for a short while as if no model answered. Ends by itself."""
+    global _skip_until
+    seconds = min(max(float(seconds), 5.0), 120.0)
+    _skip_until = time.time() + seconds
+    return seconds
+
+
 def _note(answered: bool, purpose: str, ctx: dict) -> None:
     """Count calls without an answer; open the breaker, and put it on record, when there are too many in a row."""
     global _failed_in_a_row, _skip_until

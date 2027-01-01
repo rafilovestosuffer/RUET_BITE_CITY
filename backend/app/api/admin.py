@@ -106,7 +106,7 @@ INCIDENTS = [
     ("Model outages bridged", "warn", ("no model answered", "rule change read without a model")),
     ("Temporary freezes that ended", "bad", ("temporary freeze lapsed",)),
     ("Requests never delivered", "bad", ("request never delivered",)),
-    ("Outage drills run from this panel", "", ("outage drill started",)),
+    ("Outage drills run from this panel", "", ("outage drill started", "model outage drill started")),
 ]
 # What the service does about a failure that was recorded without its own `handled` text.
 HANDLED = [
@@ -277,6 +277,19 @@ def outage_drill(body: Drill, _: dict = Depends(admin_only)) -> dict:
     failure(None, None, body.bank, "outage drill started", f"requests to {BANKS[body.bank]} fail for {int(seconds)} s, switched on from the admin panel",
             handled="each request is kept and sent again under its key; it is delivered once when the drill ends")
     return {"ok": True, "bank": body.bank, "seconds": int(seconds)}
+
+
+class ModelDrill(BaseModel):
+    seconds: int = 60
+
+
+@router.post("/admin/drill/model")
+def model_drill(body: ModelDrill, _: dict = Depends(admin_only)) -> dict:
+    """Behave for a short while as if no model answered: messages are read by keyword rules, texts come from templates."""
+    seconds = gateway.skip_for(body.seconds)
+    failure(None, None, None, "model outage drill started", f"no model is called for {int(seconds)} s, switched on from the admin panel",
+            handled="messages are read by keyword rules and closing texts come from fixed templates; the steps say so")
+    return {"ok": True, "seconds": int(seconds)}
 
 
 @router.post("/admin/restart")
