@@ -136,7 +136,9 @@ _HOW_TO = re.compile(r"^\W*(?:how (?:do|can|to)|what (?:is|if)|kivabe|kibhabe|рж
 
 
 _BANGLISH = {"taka", "amar", "ami", "apnar", "apnara", "theke", "gese", "hoise", "ache", "nai", "koren", "korun", "bhai", "vai", "kisu", "kichu",
-             "ekta", "ekjon", "keno", "ki", "bolen", "diben", "lagbe", "pathaisi", "hajar", "doya", "kore", "khola", "thakbe", "hobe", "korte"}
+             "ekta", "ekjon", "keno", "ki", "bolen", "diben", "lagbe", "pathaisi", "hajar", "doya", "kore", "khola", "thakbe", "hobe", "korte",
+             "er", "ta", "korle", "pabo", "shotti", "chai", "dite", "hoy", "notun", "ektu", "bolben", "koto", "kobe", "kothay", "theke", "niye",
+             "hoyeche", "parchi", "pari", "korsi", "korechi", "dhonnobad", "apni", "tumi", "amra", "amader", "eta", "oi", "ei", "shob", "sob"}
 
 
 def _language(text: str, low: str) -> str:

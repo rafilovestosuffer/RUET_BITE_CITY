@@ -154,6 +154,7 @@ def test_without_a_model_plain_words_still_tell_a_theft_from_a_quarrel_and_a_rel
     assert read("dhonnobad, apnader service bhalo") == ("OTHER", "NOT_STATED")
     language = lambda text: fallback_message(text)["language"]  # noqa: E731
     assert [language("amar taka gese, ami kisu kori nai"), language("My money was stolen, I did not send it"), language("আমার টাকা গেছে")] == ["banglish", "en", "bn"]
+    assert language("New Year er cashback offer ta ki shotti? ki korle pabo?") == "banglish" and language("Is the New Year cashback offer real?") == "en"
 
 
 def test_without_a_model_a_relatives_report_still_carries_the_victims_name_and_twice_means_two_payments():
