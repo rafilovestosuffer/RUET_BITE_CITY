@@ -1,0 +1,34 @@
+# Golden Hour (Byte City AI Hackathon, RUET CSE Fest 2K27, Mission 02)
+
+Team CUET_AL_Masaar. Onsite build 2027-01-01, 08:30-13:00 and 14:30-16:00 (Asia/Dhaka). After 16:00 the deployed
+version may be restarted but not changed. Repo: https://github.com/rafilovestosuffer/RUET_BITE_CITY (push after every step).
+
+## What it is
+A SaaS middleware between customers and five banks (BCB, DOEL, NEON, OHB, SKY). Byte City (Test Runner on
+`localhost:12027`, later the online Evaluator) sends events to `POST /events`; the backend calls the city API to
+look up, ask, watch, freeze, escalate and close cases. No human clicks. Judges mark the decisions and their
+recorded reasons, both panels, reliability, cost, and a live presentation.
+
+## Core design (do not change without logging it)
+- **The LLM reads, code decides.** `llm/gateway.py` is the only LLM caller; it returns typed claims. `core/engine.py`
+  verifies them against bank records and acts. The LLM has no tools.
+- Every event ends in `engine.advance(case)`, an idempotent re-evaluation. Each action has its own key
+  (`engine.issue`), sent as `Idempotency-Key`, so retries and restarts never send anything twice.
+- Events are stored under unique (run_key, n) before the 200 (`core/pipeline.ingest`); restart catch-up uses
+  `GET /runs/{run}/inbox`.
+- Tracing rule: lowest intermediate balance (`core/trace.py`). Freeze an amount, never an account.
+- Bank rules: LLM-built rule cards (`backend/prepared/rule_cards.json`, built by `tools/prepare_documents.py`),
+  chosen at run time by code following City Notice 1 (`core/rules.py`). The API's rejection reason beats the card.
+- Phone numbers are removed at the edge (`privacy/redact.py`): event API, city client, log filter.
+
+## Run and test
+- Backend: `cd backend; ..\.venv\Scripts\python.exe -X utf8 -m uvicorn app.main:app --host 0.0.0.0 --port 9000`
+- Test Runner team URL: `http://host.docker.internal:9000/events`. Key in `.env` (`CITY_URL`, `CITY_KEY`), never committed.
+- One problem: `.venv\Scripts\python.exe -X utf8 tools\run_problem.py D1 --spm 2` (D1-D12, test-1..test-8).
+- Data: SQLite at `data/goldenhour.db` (WAL). Documents in `data/documents` (not committed).
+
+## Rules of the event that bind the code
+Runner only through its API and dashboard (never open the image). Nothing tied to one problem, person or account.
+No real people's data. Every member must be able to explain the code.
+
+See HANDOFF.md for the current state and DECISION_LOG.md for decisions.

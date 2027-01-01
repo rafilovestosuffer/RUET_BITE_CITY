@@ -1,0 +1,69 @@
+"""Golden Hour: one service between customers and the banks of Byte City."""
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from .api import events
+from .core import pipeline
+from .core.rules import load_prepared_cards
+from .privacy.redact import mask_text
+from .store import db
+
+
+class _NoPhones(logging.Filter):
+    """Last line of defence: no phone number reaches a log line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = mask_text(str(record.getMessage()))
+        record.args = ()
+        return True
+
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+for handler in logging.getLogger().handlers:
+    handler.addFilter(_NoPhones())
+logging.getLogger("httpx").setLevel(logging.WARNING)
+log = logging.getLogger("app")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    db.conn()
+    log.info("rule cards loaded: %s", load_prepared_cards())
+    keeper = asyncio.create_task(pipeline.housekeeping())
+    pipeline.spawn(pipeline.recover())
+    yield
+    keeper.cancel()
+
+
+app = FastAPI(title="Golden Hour", lifespan=lifespan)
+app.include_router(events.router)
+
+try:  # the panels are added once they exist
+    from .api import admin, portal
+    app.include_router(admin.router)
+    app.include_router(portal.router)
+except ImportError:
+    pass
+
+
+@app.get("/health")
+async def health() -> dict:
+    runs = db.rows("SELECT run_key, status, last_n FROM runs ORDER BY first_seen DESC LIMIT 3")
+    waiting = db.row("SELECT COUNT(*) AS c FROM events WHERE status IN ('new','working')")["c"]
+    return {"ok": True, "runs": runs, "events_waiting": waiting}
+
+
+_static = Path(__file__).resolve().parents[1] / "static"
+if _static.exists():
+    app.mount("/assets", StaticFiles(directory=_static / "assets"), name="assets")
+
+    @app.get("/{path:path}")
+    async def spa(path: str):
+        target = _static / path
+        return FileResponse(target if path and target.is_file() else _static / "index.html")

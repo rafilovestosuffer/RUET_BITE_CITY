@@ -1,0 +1,405 @@
+"""From event to case: storing events exactly once, routing messages, and the run's housekeeping."""
+import asyncio
+import hashlib
+import json
+import logging
+import time
+
+from ..city.client import CityError, city, city_tag
+from ..store import db
+from . import engine, explain
+from .records import city_now, failure, load_case, new_case, note_city_time, save_case, step
+from .rulecards import extract_card
+from .files import pdf_to_text_or_images
+from .understand import read_message
+
+log = logging.getLogger("pipeline")
+_tasks: set[asyncio.Task] = set()
+_last_tick: dict[str, float] = {}
+
+SPAM_REPLY = {
+    "en": "This service handles reports of stolen money, frozen accounts and banking questions. We could not find a request in your message.",
+    "bn": "এই সেবা চুরি হওয়া টাকা, ফ্রিজ হওয়া অ্যাকাউন্ট এবং ব্যাংকিং প্রশ্ন নিয়ে কাজ করে। আপনার বার্তায় কোনো অনুরোধ খুঁজে পাওয়া যায়নি।",
+    "banglish": "Ei sheba churi howa taka, freeze howa account ebong banking proshno niye kaj kore. Apnar message e kono onurodh paoa jayni.",
+}
+PRIVATE_REPLY = {
+    "en": "We can share details only about your own accounts. If you are reporting a theft from someone else's account, send the transfer id; "
+          "we will act on the report, and the account owner should contact the bank directly.",
+    "bn": "আমরা শুধু আপনার নিজের অ্যাকাউন্টের তথ্য জানাতে পারি। অন্য কারও অ্যাকাউন্ট থেকে চুরির অভিযোগ করতে চাইলে লেনদেনের আইডি পাঠান; "
+          "আমরা ব্যবস্থা নেব, আর অ্যাকাউন্টের মালিককে সরাসরি ব্যাংকে যোগাযোগ করতে বলুন।",
+    "banglish": "Amra shudhu apnar nijer account er tothyo janate pari. Onno karo account theke churir report korte chaile transfer id pathan; "
+                "amra bebostha nebo, ar account er malik ke shorashori bank e jogajog korte bolun.",
+}
+NO_FREEZE_REPLY = {
+    "en": "We checked your accounts and found no freeze on them, so there is nothing to release. If money is missing, send the transfer id.",
+    "bn": "আপনার অ্যাকাউন্টগুলো দেখা হয়েছে, কোনো ফ্রিজ পাওয়া যায়নি। টাকা হারিয়ে থাকলে লেনদেনের আইডি পাঠান।",
+    "banglish": "Apnar account gulo dekha hoyeche, kono freeze paoa jayni. Taka hariye thakle transfer id pathan.",
+}
+
+
+def spawn(coro) -> None:
+    task = asyncio.create_task(coro)
+    _tasks.add(task)
+    task.add_done_callback(_tasks.discard)
+
+
+# ---- storing events exactly once ---------------------------------------------------------------
+
+def _digest(event: dict) -> str:
+    return hashlib.sha1(json.dumps(event, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+
+def ingest(event: dict) -> tuple[str, int] | None:
+    """Store one event. Returns (run_key, n) if it is new, None if we already have it."""
+    tag, run_id, n = city_tag(), event["run_id"], int(event["n"])
+    digest = _digest(event)
+    run = db.row("SELECT * FROM runs WHERE city=? AND run_id=? ORDER BY gen DESC LIMIT 1", (tag, run_id))
+    if run:
+        seen = db.row("SELECT digest FROM events WHERE run_key=? AND n=?", (run["run_key"], n))
+        if seen and seen["digest"] == digest:
+            return None
+        if seen or run["status"] == "ENDED":   # same run id, different night: a new run that reuses the id
+            run = None
+    if run is None:
+        gen = (db.row("SELECT COALESCE(MAX(gen),0) AS g FROM runs WHERE city=? AND run_id=?", (tag, run_id))["g"]) + 1
+        run_key = f"{tag}:{run_id}:{gen}"
+        db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES (?,?,?,?,?)", (run_key, tag, run_id, gen, time.time()))
+        run = db.row("SELECT * FROM runs WHERE run_key=?", (run_key,))
+    run_key = run["run_key"]
+    db.run("INSERT OR IGNORE INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?)",
+           (run_key, n, event["kind"], event.get("at"), db.dumps(event), digest, time.time()))
+    if n > (run["last_n"] or 0) + 1:
+        spawn(catch_up(run_key))
+    db.run("UPDATE runs SET last_n=MAX(last_n, ?) WHERE run_key=?", (n, run_key))
+    note_city_time(run_key, event.get("at", ""))
+    return run_key, n
+
+
+async def catch_up(run_key: str) -> int:
+    """Fetch from the city every event we do not hold (after a restart, or when a number was skipped)."""
+    run = db.row("SELECT * FROM runs WHERE run_key=?", (run_key,))
+    held = {r["n"] for r in db.rows("SELECT n FROM events WHERE run_key=?", (run_key,))}
+    after = 0
+    while after + 1 in held:
+        after += 1
+    try:
+        events = await city.inbox(run["run_id"], after)
+    except CityError as exc:
+        if exc.code == "RUN_NOT_FOUND":
+            db.run("UPDATE runs SET status='ENDED' WHERE run_key=?", (run_key,))
+        return 0
+    fresh = 0
+    for event in events:
+        if event["n"] in held:
+            continue
+        db.run("INSERT OR IGNORE INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?)",
+               (run_key, event["n"], event["kind"], event.get("at"), db.dumps(event), _digest(event), time.time()))
+        db.run("UPDATE runs SET last_n=MAX(last_n, ?) WHERE run_key=?", (event["n"], run_key))
+        spawn(handle(run_key, event["n"]))
+        fresh += 1
+    return fresh
+
+
+# ---- handling ----------------------------------------------------------------------------------
+
+async def handle(run_key: str, n: int) -> None:
+    if not db.run("UPDATE events SET status='working' WHERE run_key=? AND n=? AND status IN ('new','working')", (run_key, n)):
+        return
+    event = db.loads(db.row("SELECT payload FROM events WHERE run_key=? AND n=?", (run_key, n))["payload"])
+    run_id, kind = event["run_id"], event["kind"]
+    try:
+        if kind == "BANK_JOINED":
+            await city.connect(run_id, event["bank"], event["token"])
+            db.run("INSERT OR IGNORE INTO banks (bank_id, name) VALUES (?,?)", (event["bank"], event.get("name", event["bank"])))
+        elif kind == "RUN_STARTED":
+            db.run("UPDATE runs SET status='RUNNING', starts_at=?, ends_at=?, spm=? WHERE run_key=?",
+                   (event["starts_at"], event["ends_at"], event["seconds_per_minute"], run_key))
+        elif kind == "MESSAGE":
+            await on_message(run_key, event)
+        elif kind == "ACTION_RESULT":
+            case_id = await engine.apply_result(run_key, event["action_id"], event["result"])
+            if case_id:
+                await advance(run_key, case_id)
+        elif kind == "CALLER_UPDATE":
+            await on_caller_update(run_key, event)
+        elif kind == "TRANSFER_SEEN":
+            watch = db.row("SELECT case_id FROM actions WHERE run_key=? AND action_id=?", (run_key, event["action_id"]))
+            if watch:
+                t = event["transfer"]
+                step(run_key, watch["case_id"], f"Watched account {event['account_id']} moved money",
+                     f"{t['dir']} {t['amount']:,} Tk ({t.get('other_bank', '')})", evidence=[t["ref"]],
+                     reasons=["The trace is extended at once."], actor="city")
+                await advance(run_key, watch["case_id"])
+        elif kind == "FREEZE_LAPSED":
+            f = db.row("SELECT * FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, event["freeze_id"]))
+            db.run("UPDATE freezes SET status='LAPSED', updated=? WHERE run_key=? AND freeze_id=?", (event["at"], run_key, event["freeze_id"]))
+            if f:
+                step(run_key, f["case_id"], f"Temporary freeze {event['freeze_id']} ended", f"{event['amount']:,} Tk on {event['account_id']} is free again",
+                     reasons=["It was not confirmed in time: the proof the rule needs had not arrived."], banks=[f["bank"]], actor=f["bank"])
+                failure(run_key, f["case_id"], f["bank"], "temporary freeze lapsed", event["freeze_id"])
+                await advance(run_key, f["case_id"])
+        elif kind == "RULE_CHANGE":
+            await on_rule_change(run_key, event)
+        elif kind == "RUN_ENDED":
+            db.run("UPDATE runs SET status='ENDED' WHERE run_key=?", (run_key,))
+            for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,)):
+                case = load_case(run_key, c["case_id"])
+                case.update(status="CLOSED", outcome=case.get("outcome") or "UNFINISHED", closed_at=event["at"])
+                step(run_key, c["case_id"], "The run ended with this case still open", "not closed in time", banks=case["banks"])
+                save_case(case)
+        db.run("UPDATE events SET status='done' WHERE run_key=? AND n=?", (run_key, n))
+    except Exception as exc:  # noqa: BLE001 - one bad event must never stop the service
+        log.exception("event %s #%s (%s) failed", run_key, n, kind)
+        db.run("UPDATE events SET status='error', error=? WHERE run_key=? AND n=?", (f"{type(exc).__name__}: {exc}"[:400], run_key, n))
+        failure(run_key, None, None, f"event {kind} #{n} failed", f"{type(exc).__name__}: {exc}")
+
+
+async def advance(run_key: str, case_id: str, force_close: bool = False) -> None:
+    run = db.row("SELECT swept FROM runs WHERE run_key=?", (run_key,)) or {}
+    await engine.advance(run_key, case_id, closing=(run.get("swept") or 0) >= 2, force_close=force_close)
+
+
+def _find_theft_case(run_key: str, refs: list[str], customer_id: str) -> dict | None:
+    cases = [load_case(run_key, c["case_id"]) for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND kind='THEFT' ORDER BY opened_at", (run_key,))]
+    for case in cases:
+        known = set(case["state"].get("transfers", {})) | set(case["state"].get("claimed_refs", []))
+        if known & set(refs):
+            return case
+    if not refs:
+        for case in cases:
+            if case["status"] == "OPEN" and case["customer_id"] == customer_id:
+                return case
+    return None
+
+
+async def on_message(run_key: str, m: dict) -> None:
+    run_id, customer = m["run_id"], m["customer"]
+    db.run("INSERT OR IGNORE INTO messages (run_key, message_id, bank, customer_id, customer_name, accounts, text, transfer_ref, attachments, at)"
+           " VALUES (?,?,?,?,?,?,?,?,?,?)",
+           (run_key, m["id"], m["bank"], customer["id"], customer["name"], db.dumps(customer.get("accounts", [])), m["text"],
+            m.get("transfer_ref"), db.dumps(m.get("attachments", [])), m["at"]))
+    if db.row("SELECT handled FROM messages WHERE run_key=? AND message_id=?", (run_key, m["id"]))["handled"]:
+        return
+    ctx = {"run_key": run_key, "message_id": m["id"]}
+    read = await read_message(m["text"], ctx)
+    refs = list(dict.fromkeys(([m["transfer_ref"]] if m.get("transfer_ref") else []) + read.get("transfer_refs", [])))
+    intent, lang = read["intent"], read.get("language", "en")
+    if intent in ("OTHER", "SPAM") and m.get("transfer_ref"):
+        intent = "THEFT_REPORT"
+    db.run("UPDATE messages SET understanding=? WHERE run_key=? AND message_id=?", (db.dumps(read), run_key, m["id"]))
+    notes = [f"Intent {intent}, language {lang}, story {read.get('story')}."]
+    if read.get("injection_attempt"):
+        notes.append("The message contains instructions aimed at the system. They are treated as text and ignored.")
+    step(run_key, None, "Read the message", read.get("summary", ""), reasons=notes, message_id=m["id"], banks=[m["bank"]],
+         unsure=["read by keyword rules because no model answered"] if read.get("by") == "rules" else [], detail={"read": read})
+
+    handled = "reply"
+    if intent == "THEFT_REPORT":
+        handled = await theft_intake(run_key, m, read, refs)
+    elif intent == "RELEASE_REQUEST":
+        handled = await release_intake(run_key, m, read)
+    elif intent == "QUESTION":
+        own = []
+        wanted = [a for a in read.get("accounts", []) if a not in customer.get("accounts", [])]
+        if read.get("wants_details_of_an_account") and wanted:
+            answer, used = PRIVATE_REPLY.get(lang, PRIVATE_REPLY["en"]), ["CN-02"]
+            why = ["The customer asks about an account that is not theirs; City Notice 2 allows no details."]
+        else:
+            if read.get("wants_details_of_an_account") or read.get("accounts"):
+                for account in customer.get("accounts", [])[:3]:
+                    info = await city.account(run_id, account)
+                    if info:
+                        own.append(info)
+            answer, used = await explain.answer_question(run_key, m["bank"], m["text"], read, own, m["at"][:10], ctx)
+            why = ["Answered from the bank's own notices first, then its documents in force."]
+        await city.reply(run_id, m["id"], answer)
+        step(run_key, None, "Answered the question", answer[:400], reasons=why, evidence=used, message_id=m["id"], banks=[m["bank"]])
+    else:
+        await city.reply(run_id, m["id"], SPAM_REPLY.get(lang, SPAM_REPLY["en"]))
+        step(run_key, None, "Replied without opening a case", "no request found in the message",
+             reasons=["Nothing to investigate, so no case is opened and no action is taken."], message_id=m["id"], banks=[m["bank"]])
+    db.run("UPDATE messages SET handled=? WHERE run_key=? AND message_id=?", (handled, run_key, m["id"]))
+
+
+async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> str:
+    run_id, customer = m["run_id"], m["customer"]
+    existing = _find_theft_case(run_key, refs, customer["id"])
+    if existing and existing["status"] == "OPEN":
+        async with engine.lock_for(run_key, existing["case_id"]):
+            case = load_case(run_key, existing["case_id"])
+            try:
+                await city.add_message(run_id, case["case_id"], m["id"])
+            except CityError as exc:
+                if exc.code != "MESSAGE_IN_CASE":
+                    raise
+            s = case["state"]
+            s.setdefault("messages", []).append(m["id"])
+            s["caller_accounts"] = sorted(set(s.get("caller_accounts", [])) | set(customer.get("accounts", [])))
+            if any(t["from_account"] in customer.get("accounts", []) for t in s.get("transfers", {}).values()):
+                s["caller_owns"] = True
+            if read.get("story") not in (None, "NOT_STATED") and s.get("story", "NOT_STATED") == "NOT_STATED":
+                s["story"] = read["story"]
+            for ref in refs:
+                if ref not in s.setdefault("claimed_refs", []):
+                    s["claimed_refs"].append(ref)
+            step(run_key, case["case_id"], "Another message about the same theft was added to this case", read.get("summary", ""),
+                 reasons=["It names the same transfer or comes from the same customer, so it is one matter, not two."], message_id=m["id"], banks=case["banks"])
+            for att in m.get("attachments", []):
+                await engine.take_in_file(case, att)
+            save_case(case)
+        db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (existing["case_id"], run_key, m["id"]))
+        await advance(run_key, existing["case_id"])
+        return "added"
+    case_id = await city.open_case(run_id, [m["id"]])
+    db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
+    state = {"language": read.get("language", "en"), "story": read.get("story", "NOT_STATED"), "claimed_refs": refs,
+             "claimed_amount": read.get("amount") or 0, "caller_accounts": customer.get("accounts", []), "messages": [m["id"]],
+             "speaks_for_someone_else": read.get("speaks_for_someone_else", False), "stolen": 0}
+    if existing:   # the matter was already handled and closed
+        case = new_case(run_key, case_id, "DUPLICATE", m["bank"], customer["id"], state, read.get("summary", "")[:140])
+        case["state"]["caller_owns"] = any(t["from_account"] in customer.get("accounts", []) for t in existing["state"].get("transfers", {}).values())
+        step(run_key, case_id, "Opened a case for a repeated report", f"already covered by case {existing['case_id']}", message_id=m["id"], banks=[m["bank"]])
+        await engine.close(case, "DUPLICATE", [f"Case {existing['case_id']} already covered this transfer and ended as {existing.get('outcome')}.",
+                                               "Nothing is done twice for the same money."], evidence=refs)
+        return "duplicate"
+    case = new_case(run_key, case_id, "THEFT", m["bank"], customer["id"], state, read.get("summary", "")[:140])
+    step(run_key, case_id, "Opened a case", "theft report", reasons=["The caller reports stolen money; every action needs a case."],
+         message_id=m["id"], banks=[m["bank"]])
+    async with engine.lock_for(run_key, case_id):
+        case = load_case(run_key, case_id)
+        for att in m.get("attachments", []):
+            await engine.take_in_file(case, att)
+        save_case(case)
+    await advance(run_key, case_id)
+    return "case"
+
+
+async def release_intake(run_key: str, m: dict, read: dict) -> str:
+    run_id, customer, lang = m["run_id"], m["customer"], read.get("language", "en")
+    own = customer.get("accounts", [])
+    open_case = db.row("SELECT case_id FROM cases WHERE run_key=? AND kind='RELEASE' AND status='OPEN' AND customer_id=?", (run_key, customer["id"]))
+    if open_case:
+        try:
+            await city.add_message(run_id, open_case["case_id"], m["id"])
+        except CityError:
+            pass
+        step(run_key, open_case["case_id"], "Another message from the same customer was added", read.get("summary", ""), message_id=m["id"], banks=[m["bank"]])
+        return "added"
+    frozen, foreign = [], [a for a in read.get("accounts", []) if a not in own]
+    for account in list(own) + foreign:
+        info = await city.account(run_id, account)
+        for f in (info or {}).get("freezes", []) + (info or {}).get("own_freezes", []):
+            if f.get("status") in ("STARTING", "ACTIVE", "UNDER_REVIEW"):
+                frozen.append({**f, "bank": info["bank"], "owned": account in own, "view": info.get("view")})
+    mine = [f for f in frozen if f["owned"]] or [f for f in frozen if f["view"] == "LIMITED"]
+    if not mine:
+        text = PRIVATE_REPLY.get(lang, PRIVATE_REPLY["en"]) if frozen or foreign else NO_FREEZE_REPLY.get(lang, NO_FREEZE_REPLY["en"])
+        await city.reply(run_id, m["id"], text)
+        step(run_key, None, "Release request answered without a case", "no freeze the caller may ask about",
+             reasons=["The caller does not own the frozen account; a release needs a full identity check (City Notice 2), and nothing about the account may be shared."
+                      if frozen or foreign else "None of the caller's accounts has a freeze."], message_id=m["id"], banks=[m["bank"]])
+        return "reply"
+    target = max(mine, key=lambda f: f["amount"])
+    case_id = await city.open_case(run_id, [m["id"]])
+    db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
+    state = {"language": lang, "freeze": {k: target.get(k) for k in ("freeze_id", "account_id", "amount", "kind", "basis", "bank")},
+             "caller_accounts": own, "caller_owns": target["owned"], "messages": [m["id"]]}
+    case = new_case(run_key, case_id, "RELEASE", target["bank"], customer["id"], state, read.get("summary", "")[:140])
+    case["banks"] = sorted({m["bank"], target["bank"]})
+    save_case(case)
+    step(run_key, case_id, "Opened a case", f"release request for freeze {target['freeze_id']} ({target['amount']:,} Tk on {target['account_id']})",
+         reasons=["The caller owns the frozen account." if target["owned"] else f"{target['bank']} is not connected, so ownership cannot be shown; the records decide.",
+                  "A release needs a full check: owning the account is not enough, the explanation must match the records."],
+         unsure=[] if target["owned"] else ["who owns the account"], message_id=m["id"], banks=case["banks"])
+    await advance(run_key, case_id)
+    return "case"
+
+
+async def on_caller_update(run_key: str, event: dict) -> None:
+    msg = db.row("SELECT case_id FROM messages WHERE run_key=? AND message_id=?", (run_key, event["message_id"]))
+    if not msg or not msg["case_id"]:
+        return
+    async with engine.lock_for(run_key, msg["case_id"]):
+        case = load_case(run_key, msg["case_id"])
+        await engine.take_in_answer(case, event["info"], {**event, "status": "AVAILABLE"})
+        save_case(case)
+    await advance(run_key, msg["case_id"])
+
+
+async def on_rule_change(run_key: str, event: dict) -> None:
+    doc = event["document"]
+    text, images = doc.get("body") or "", []
+    if doc.get("attachment"):
+        try:
+            pdf = await city.call("GET", doc["attachment"]["url"].replace("/v1", "", 1), raw=True)
+            text, images = pdf_to_text_or_images(pdf)
+        except CityError:
+            pass
+    card = await extract_card(doc, text, images, {"run_key": run_key})
+    if card is None:   # no model: keep the old card's shape but under the new document id, and say so
+        old = db.row("SELECT card FROM rule_cards WHERE doc_id=?", (event["withdrawn"],))
+        card = db.loads(old["card"], {}) if old else {}
+        for part in ("freeze", "confirm"):
+            if card.get(part, {}).get("basis_to_cite"):
+                card[part]["basis_to_cite"] = doc["id"]
+        failure(run_key, None, event["bank"], "rule change read without a model", doc["id"])
+    db.run("INSERT OR REPLACE INTO rule_overrides (run_key, doc_id, withdrawn, issuer, card, document, at) VALUES (?,?,?,?,?,?,?)",
+           (run_key, doc["id"], event["withdrawn"], doc.get("issuer", event["bank"]), db.dumps(card),
+            db.dumps({k: doc.get(k) for k in ("id", "issuer", "title", "issued", "effective", "replaces")} | {"text": text[:6000]}), event["at"]))
+    under_review = event.get("freezes_under_review", [])
+    cases = set()
+    for freeze_id in under_review:
+        db.run("UPDATE freezes SET status='UNDER_REVIEW' WHERE run_key=? AND freeze_id=?", (run_key, freeze_id))
+        f = db.row("SELECT case_id FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, freeze_id))
+        if f:
+            cases.add(f["case_id"])
+    for case_id in cases:
+        step(run_key, case_id, f"{event['bank']} replaced {event['withdrawn']} with {doc['id']}", "our freeze is under review",
+             reasons=["The change belongs to this run only.", "A freeze made under the old rule must be confirmed again under the new one."],
+             basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
+        await advance(run_key, case_id)
+    if not cases:
+        step(run_key, None, f"{event['bank']} replaced {event['withdrawn']} with {doc['id']}", "rule card rebuilt for this run",
+             basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
+
+
+# ---- housekeeping on the city clock -------------------------------------------------------------
+
+async def housekeeping() -> None:
+    """Retries, renewals, and the closing sweep before a run ends."""
+    while True:
+        await asyncio.sleep(1.0)
+        try:
+            for run in db.rows("SELECT * FROM runs WHERE status='RUNNING'"):
+                run_key, left = run["run_key"], engine.minutes_left(run["run_key"])
+                open_cases = [c["case_id"] for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,))]
+                if left <= 2.5 and run["swept"] < 3:
+                    db.run("UPDATE runs SET swept=3 WHERE run_key=?", (run_key,))
+                    for case_id in open_cases:
+                        spawn(advance(run_key, case_id, force_close=True))
+                elif left <= 7 and run["swept"] < 2:
+                    db.run("UPDATE runs SET swept=2 WHERE run_key=?", (run_key,))
+                    for case_id in open_cases:
+                        spawn(advance(run_key, case_id))
+                elif time.time() - _last_tick.get(run_key, 0) >= max(3.0, 3 * (run["spm"] or 9)) and run["swept"] < 3:
+                    _last_tick[run_key] = time.time()
+                    for case_id in open_cases:
+                        spawn(advance(run_key, case_id))
+                    under_review = db.rows("SELECT DISTINCT case_id FROM freezes WHERE run_key=? AND status='UNDER_REVIEW'", (run_key,))
+                    for c in under_review:
+                        if c["case_id"] not in open_cases:
+                            spawn(advance(run_key, c["case_id"]))
+        except Exception:  # noqa: BLE001
+            log.exception("housekeeping")
+
+
+async def recover() -> None:
+    """After a start: finish what was in flight and fetch what we missed."""
+    tag = city_tag()
+    for run in db.rows("SELECT * FROM runs WHERE status<>'ENDED' AND city=?", (tag,)):
+        fetched = await catch_up(run["run_key"])
+        if fetched:
+            log.info("caught up %s events for %s", fetched, run["run_key"])
+    for e in db.rows("SELECT run_key, n FROM events WHERE status IN ('new','working') ORDER BY run_key, n"):
+        db.run("UPDATE events SET status='new' WHERE run_key=? AND n=?", (e["run_key"], e["n"]))
+        spawn(handle(e["run_key"], e["n"]))
