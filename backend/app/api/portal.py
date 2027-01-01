@@ -8,7 +8,7 @@ from ..auth import officer_only
 from ..core.rules import _library as rules_library
 from ..core.rules import in_force
 from ..store import db
-from .views import case_detail, case_rows
+from .views import case_detail, case_rows, message_rows
 
 router = APIRouter(prefix="/api/portal")
 REASON_CODES = ["HONEST_RECEIVER", "SHOULD_HAVE_FROZEN", "WRONG_AMOUNT", "WRONG_RULE", "NOT_A_THEFT", "OTHER"]
@@ -38,6 +38,12 @@ def case(run_key: str, case_id: str, user: dict = Depends(officer_only)) -> dict
     if not found:
         raise HTTPException(403, "This case does not involve your bank.")
     return found
+
+
+@router.get("/messages")
+def messages(run: str | None = None, user: dict = Depends(officer_only)) -> list[dict]:
+    """Every message written through this bank and what became of it, also those that never became a case."""
+    return message_rows(run, bank=user["bank_id"])
 
 
 @router.get("/freezes")

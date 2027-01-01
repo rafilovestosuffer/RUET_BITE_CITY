@@ -15,7 +15,7 @@ from ..core.engine import minutes_left
 from ..core.records import city_now, failure
 from ..llm import gateway
 from ..store import db
-from .views import case_detail, case_rows
+from .views import case_detail, case_rows, message_rows
 
 router = APIRouter(prefix="/api")
 
@@ -196,6 +196,12 @@ def admin_case(run_key: str, case_id: str, _: dict = Depends(admin_only)) -> dic
     if not found:
         raise HTTPException(404, "No such case.")
     return found
+
+
+@router.get("/admin/messages")
+def all_messages(run: str | None = None, _: dict = Depends(admin_only)) -> list[dict]:
+    """Every message at every bank and what became of it: a case, an answer, or a reply without a case."""
+    return message_rows(run, None)
 
 
 @router.get("/admin/costs")

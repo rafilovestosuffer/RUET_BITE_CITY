@@ -305,7 +305,7 @@ def main():
                 return got[path]
             fetch("/runs"); fetch("/me")
             base = "/admin" if key == "admin" else "/portal"
-            scoped = ["overview", "activity", "costs", "cases"] if key == "admin" else ["cases", "freezes"]
+            scoped = ["overview", "activity", "costs", "cases", "messages"] if key == "admin" else ["cases", "freezes", "messages"]
             for name in scoped:
                 for run in (None, *RUNS.values()):
                     fetch(f"{base}/{name}" + (f"?run={run}" if run else ""))

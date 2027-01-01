@@ -3,9 +3,9 @@ import { h, fill, add, api, session, prefs, isAdmin, BANKS, clock, ago, caseHref
 import { icon } from "./icons.js";
 import { btn, badge, menu, caseBadge, has } from "./ui.js";
 
-export const ADMIN_LINKS = [["#/admin", "Overview", "layout-dashboard"], ["#/admin/banks", "Banks and officers", "building-2"], ["#/admin/cases", "All cases", "folder-search"], ["#/admin/activity", "Activity and failures", "activity"],
+export const ADMIN_LINKS = [["#/admin", "Overview", "layout-dashboard"], ["#/admin/banks", "Banks and officers", "building-2"], ["#/admin/cases", "All cases", "folder-search"], ["#/admin/messages", "Messages", "inbox"], ["#/admin/activity", "Activity and failures", "activity"],
   ["#/admin/cost", "LLM cost", "coins"], ["#/admin/settings", "City connection", "plug"], ["#/admin/account", "Settings", "settings"]];
-export const PORTAL_LINKS = [["#/portal", "Overview", "layout-dashboard"], ["#/portal/cases", "Cases", "folder-search"], ["#/portal/freezes", "Freezes", "snowflake"], ["#/portal/notices", "Notices", "megaphone"],
+export const PORTAL_LINKS = [["#/portal", "Overview", "layout-dashboard"], ["#/portal/cases", "Cases", "folder-search"], ["#/portal/messages", "Messages", "inbox"], ["#/portal/freezes", "Freezes", "snowflake"], ["#/portal/notices", "Notices", "megaphone"],
   ["#/portal/documents", "Policies and documents", "file-text"], ["#/portal/corrections", "Corrections", "message-square-warning"], ["#/portal/settings", "Settings", "settings"]];
 
 /** What needs a look, worked out from the same data the pages show. Kinds can be switched off in Settings. */

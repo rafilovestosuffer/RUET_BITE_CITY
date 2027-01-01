@@ -134,3 +134,34 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
             "scope_note": None if bank is None else
             "You see this case because it involves your bank. Steps, accounts and messages of other banks are shown in reduced form: "
             "bank, amount and status only."}
+
+
+def message_rows(run: str | None, bank: str | None) -> list[dict]:
+    """Every customer message with what became of it: a case, an answer, or a reply without a case.
+
+    A bank sees only the messages written through itself, the same rule as for the messages inside a case.
+    """
+    sql, args = "SELECT * FROM messages WHERE 1=1", []
+    step_sql, step_args = "SELECT run_key, message_id, step, result, reasons, evidence FROM case_steps WHERE message_id IS NOT NULL", []
+    if run:
+        sql, args = sql + " AND run_key=?", args + [run]
+        step_sql, step_args = step_sql + " AND run_key=?", [run]
+    if bank:
+        sql, args = sql + " AND bank=?", args + [bank]
+    steps: dict[tuple, list[dict]] = {}
+    for s in db.rows(step_sql + " ORDER BY id", step_args):
+        steps.setdefault((s["run_key"], s["message_id"]), []).append(s)
+    out = []
+    for m in db.rows(sql + " ORDER BY at DESC LIMIT 300", args):
+        mine = steps.get((m["run_key"], m["message_id"]), [])
+        read = next((s for s in mine if s["step"] == "Read the message"), None)
+        end = next((s for s in reversed(mine) if s["step"] in ("Answered the question", "Replied without opening a case")), None)
+        understood = db.loads(m["understanding"], {})
+        outcome = "CASE" if m["case_id"] else "ANSWERED" if end and end["step"].startswith("Answered") else "NO_CASE" if end else "WAITING"
+        out.append({"run_key": m["run_key"], "message_id": m["message_id"], "bank": m["bank"], "at": m["at"], "customer": m["customer_name"],
+                    "text": m["text"], "understood": (read or {}).get("result") or "", "intent": understood.get("intent"),
+                    "language": understood.get("language"), "read_by_rules": understood.get("by") == "rules",
+                    "outcome": outcome, "case_id": m["case_id"], "reply": _mask_foreign(end["result"], bank) if end else None,
+                    "why": [_mask_foreign(r, bank) for r in db.loads(end["reasons"], [])] if end else [],
+                    "sources": [e for e in db.loads(end["evidence"], []) if e] if end else []})
+    return out

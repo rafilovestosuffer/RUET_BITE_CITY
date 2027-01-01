@@ -5,12 +5,13 @@ import { shell } from "./shell.js";
 import { loginPage, registerPage, pendingPage } from "./auth.js";
 import { caseView } from "./caseview.js";
 import { casesPage } from "./cases.js";
+import { messagesPage } from "./messages.js";
 import * as admin from "./admin.js";
 import * as portal from "./portal.js";
 
 const app = document.getElementById("app");
-const ADMIN = { "": admin.overview, banks: admin.banks, cases: casesPage, activity: admin.activity, cost: admin.cost, settings: admin.city, account: admin.account };
-const PORTAL = { "": portal.overview, cases: casesPage, freezes: portal.freezes, notices: portal.notices, documents: portal.documents, corrections: portal.corrections, settings: portal.settings };
+const ADMIN = { "": admin.overview, banks: admin.banks, cases: casesPage, messages: messagesPage, activity: admin.activity, cost: admin.cost, settings: admin.city, account: admin.account };
+const PORTAL = { "": portal.overview, cases: casesPage, messages: messagesPage, freezes: portal.freezes, notices: portal.notices, documents: portal.documents, corrections: portal.corrections, settings: portal.settings };
 const states = {};   // filters and sorting per page, kept while the tab is open
 let page = null, last = "", picking = null;   // picking: the first look at the runs after a sign-in, to open on the live or newest one
 
@@ -46,7 +47,7 @@ function route() {
   else {
     const state = states[mine + name] ||= {};
     // a link such as #/admin/cases?status=Recovered sets that page's filters once; the address is then cleaned
-    if (query) { for (const k of ["q", "date", "priority", "status", "kind", "bank"]) delete state[k]; Object.assign(state, Object.fromEntries(new URLSearchParams(query)), { page: 0 }); history.replaceState(null, "", "#/" + path); last = location.hash; }
+    if (query) { for (const k of ["q", "date", "priority", "status", "kind", "bank", "outcome"]) delete state[k]; Object.assign(state, Object.fromEntries(new URLSearchParams(query)), { page: 0 }); history.replaceState(null, "", "#/" + path); last = location.hash; }
     view(page, state);
   }
   document.title = `${page.root.querySelector("h1")?.firstChild?.textContent || (rest[1] ? `Case ${rest[1]}` : "Golden Hour")} | Golden Hour`;
