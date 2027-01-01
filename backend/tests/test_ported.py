@@ -427,6 +427,34 @@ def test_when_a_bank_comes_back_the_freeze_is_sent_before_the_watch():
     assert sent == ["REQUEST_FREEZE", "WATCH_ACCOUNT"]                                                      # queued watch first, sent freeze first
 
 
+# ---- closing texts ---------------------------------------------------------------------------------------------
+
+def test_closing_texts_fit_the_caller_and_carry_the_figures():
+    from app.core import explain
+    from app.core.records import save_case
+
+    run_key = "t:R-77:1"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, status, starts_at, ends_at, spm, first_seen) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+           (run_key, "t", "R-77", 1, "RUNNING", at(0), "2027-01-02T00:00:00+06:00", 9, 0))
+    theft = new_case(run_key, "K-1", "THEFT", "DOEL", "C-1", {"language": "banglish", "caller_owns": True, "stolen": 60000, "messages": ["M-1"],
+                     "transfers": {"TX-1": {"ref": "TX-1", "amount": 60000, "at": at(1), "from_account": "DW-1000", "to_account": "NB-2000"}},
+                     "map": {"nodes": [{"account": "NB-2000", "cash_out": 16740, "resting": 42778, "frozen": 42778, "decision": "FREEZE"},
+                                       {"account": "SK-3000", "cash_out": 0, "resting": 482, "frozen": 0, "decision": "NO_FREEZE"}], "edges": []}}, "")
+    db.run("INSERT INTO freezes (run_key, freeze_id, case_id, account_id, bank, amount, kind, status, basis) VALUES (?,?,?,?,?,?,?,?,?)",
+           (run_key, "FZ-1", "K-1", "NB-2000", "NEON", 42778, "PERMANENT", "ACTIVE", "NB-M03"))
+    text, report = asyncio.run(explain.closing_texts(theft, "PARTIAL", ["Reported: 60,000 Tk."], [], use_model=True))     # Banglish: never a model
+    assert text.startswith("Apnar report kora takar ekta ongsho freeze kora geche")
+    assert "60,000 takar modhye: 42,778 taka sthayi bhabe freeze kora ache, 16,740 taka" in text and "482 taka ekjon shot grahoker" in text
+    assert "NB-2000" not in text and "SK-3000" not in text                                   # amounts only, never another person's account
+    release = new_case(run_key, "K-2", "RELEASE", "NEON", "C-2", {"language": "banglish", "caller_owns": True, "messages": ["M-2"],
+                       "freeze": {"freeze_id": "FZ-1", "account_id": "NB-2000", "amount": 42778, "basis": "NB-M03"}}, "")
+    refused, _ = asyncio.run(explain.closing_texts(release, "RELEASE_REFUSED", ["The sender never paid this account before."], [], use_model=True))
+    assert refused == explain.OUTCOME_TEXT["banglish"]["RELEASE_REFUSED"] and "GD" not in refused    # an account owner is never sent to the police
+    assert "refund" not in explain._facts(release, "RELEASE_REFUSED", [], []) and "police" not in explain._NEXT_STEP["RELEASED"].split(";")[0]
+    assert "GD" not in explain.SHARED["banglish"] and "police" not in explain.SHARED["en"]    # the shared text no longer asks for a report already on file
+    save_case(theft)
+
+
 # ---- what another bank may see --------------------------------------------------------------------------------
 
 def test_another_bank_in_the_case_does_not_read_the_callers_own_words():

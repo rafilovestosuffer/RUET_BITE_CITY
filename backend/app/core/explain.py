@@ -34,12 +34,12 @@ NOT_OWNER = {
 SHARED = {     # one closing text can reach several callers of one case, and not all of them own the account
     "en": "We have handled the report about this transfer under the bank's rules, and the bank has our full report. More than one person "
           "wrote to us about it, so for privacy this message carries no account details: the account owner can get the full outcome from "
-          "their bank. Please file a police report and keep the transfer id.",
+          "their bank. Please keep the transfer id.",
     "bn": "এই লেনদেনের অভিযোগটি আমরা ব্যাংকের নিয়ম অনুযায়ী দেখেছি, এবং ব্যাংকের কাছে আমাদের পূর্ণ প্রতিবেদন আছে। একাধিক ব্যক্তি এ বিষয়ে লিখেছেন, "
-          "তাই গোপনীয়তার জন্য এই বার্তায় অ্যাকাউন্টের কোনো তথ্য নেই: অ্যাকাউন্টের মালিক তাঁর ব্যাংক থেকে পুরো ফলাফল জানতে পারবেন। থানায় জিডি করুন এবং লেনদেনের আইডি রেখে দিন।",
+          "তাই গোপনীয়তার জন্য এই বার্তায় অ্যাকাউন্টের কোনো তথ্য নেই: অ্যাকাউন্টের মালিক তাঁর ব্যাংক থেকে পুরো ফলাফল জানতে পারবেন। লেনদেনের আইডি রেখে দিন।",
     "banglish": "Ei transfer er report ta amra bank er niyom onujayi dekhechi, ebong bank er kache amader purno report ache. Ekadhik bekti e bishoye "
                 "likhechen, tai gopniyotar jonno ei message e account er kono tothyo nei: account er malik tar bank theke puro folafol jante parben. "
-                "Thanay GD korun ebong transfer id rekhe din.",
+                "Transfer id ta rekhe din.",
 }
 OUTCOME_LINE = {
     "RECOVERED": "All of the reported money has been frozen.",
@@ -93,6 +93,40 @@ def money_breakdown(case: dict) -> dict:
     return out
 
 
+_NEXT_STEP = {
+    "THEFT": "file a police report and keep the transfer id.",
+    "RELEASE_REFUSED": "which proof, brought to their bank, would change the decision (never a police report or a transfer id: this customer is the "
+                       "owner of the frozen account, not the person who reported a theft).",
+    "RELEASED": "nothing more is needed; do not speak of a refund or a return of money, the customer's own money was released.",
+    "OTHER": "what would change the decision, or whom to contact at their bank.",
+}
+_FIGURES = {
+    "en": (" Of the {reported} Tk you reported: {parts}.", {"frozen": "{n} Tk is permanently frozen", "temporary": "{n} Tk is held by a temporary freeze",
+           "cash": "{n} Tk was taken out as cash before we could act", "honest": "{n} Tk reached an honest receiver and was not frozen",
+           "rest": "{n} Tk could not be frozen"}),
+    "bn": (" আপনার অভিযোগের {reported} টাকার মধ্যে: {parts}।", {"frozen": "{n} টাকা স্থায়ীভাবে ফ্রিজ করা আছে", "temporary": "{n} টাকা অস্থায়ী ফ্রিজে আছে",
+           "cash": "{n} টাকা আমরা ব্যবস্থা নেওয়ার আগেই নগদ তুলে নেওয়া হয়েছে", "honest": "{n} টাকা একজন সৎ প্রাপকের কাছে গেছে, তাই ফ্রিজ করা হয়নি",
+           "rest": "{n} টাকা ফ্রিজ করা যায়নি"}),
+    "banglish": (" Apnar report kora {reported} takar modhye: {parts}.", {"frozen": "{n} taka sthayi bhabe freeze kora ache",
+                 "temporary": "{n} taka ostthayi freeze e ache", "cash": "{n} taka amra bebostha neyar agei cash tule neya hoyeche",
+                 "honest": "{n} taka ekjon shot grahoker kache geche, tai freeze kora hoyni", "rest": "{n} taka freeze kora jayni"}),
+}
+
+
+def _figures(case: dict, outcome: str, lang: str) -> str:
+    """One sentence with the figures of a theft, in the caller's language, built by code from the money breakdown. Amounts only."""
+    if case["kind"] != "THEFT" or outcome not in ("RECOVERED", "PARTIAL", "LOST"):
+        return ""
+    m = money_breakdown(case)
+    if not m["reported"]:
+        return ""
+    frame, words = _FIGURES.get(lang, _FIGURES["en"])
+    rest = max(m["reported"] - m["frozen"] - m["temporary"] - m["cash"] - m["honest"], 0)
+    parts = [words[key].format(n=f"{value:,}") for key, value in (("frozen", m["frozen"]), ("temporary", m["temporary"]), ("cash", m["cash"]),
+                                                                  ("honest", m["honest"]), ("rest", rest)) if value]
+    return frame.format(reported=f"{m['reported']:,}", parts=", ".join(parts)) if parts else ""
+
+
 def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> str:
     s, m = case["state"], money_breakdown(case)
     lines = [f"Outcome: {outcome}. {OUTCOME_LINE[outcome]}"] + [f"Reason: {r}" for r in reasons[:5]]
@@ -100,7 +134,7 @@ def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> s
         lines.append(f"Reported transfer {tx['ref']}: {tx['amount']:,} Tk at {tx['at'][11:16]}.")
     if case["kind"] == "THEFT" and m["reported"]:
         lines.append("Where the reported money is now (say these exactly; do not say money was withdrawn unless a cash figure is given):")
-        for key, text in (("frozen", "frozen for good at the banks"), ("temporary", "held by a temporary freeze that is not yet confirmed"),
+        for key, text in (("frozen", "permanently frozen by the bank"), ("temporary", "held by a temporary freeze that is not yet confirmed"),
                           ("starting", "accepted by the bank but not yet holding"), ("under_review", "under review after a rule change"),
                           ("cash", "taken out as cash before we could act"), ("honest", "with honest receivers, so it was not frozen"),
                           ("watched", "still in an account we watch but could not freeze"), ("unknown", "moved on where it could not be followed")):
@@ -108,7 +142,8 @@ def _facts(case: dict, outcome: str, reasons: list[str], unsure: list[str]) -> s
                 lines.append(f"- {m[key]:,} Tk {text}.")
     if unsure:
         lines.append("Not certain: " + "; ".join(unsure[:3]))
-    lines.append("A freeze holds the money; it is not a refund. Returning it to its owner is done by the bank, not by this service.")
+    if case["kind"] == "THEFT":
+        lines.append("A freeze holds the money; it is not a refund. Returning it to its owner is done by the bank, not by this service.")
     first = db.row("SELECT text FROM messages WHERE run_key=? AND case_id=? ORDER BY at LIMIT 1", (case["run_key"], case["case_id"]))
     if first:
         lines.append("The customer's own words (answer in the same language and script): " + first["text"][:300])
@@ -132,17 +167,22 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
         system = (f"Write the closing message to a bank customer. LANGUAGE RULE, the most important one: write it in "
                   f"{LANGUAGE.get(lang, 'plain English')}. At most 90 words, kind and plain. "
                   "Use only the facts given. Do not promise a refund. Do not name other people or show other people's account numbers or balances. Do not describe the other party's account (its age, type, history or owner); you may refer to the customer's own past payments. "
-                  "Say what was decided, why in one sentence, and what the customer should do next (for a theft: file a police report and keep the "
-                  "transfer id; for a refusal: what would change the decision).")
+                  "Never describe the receiver of a payment (honest, established, a business, its age). "
+                  "Say what was decided, why in one sentence, and what the customer should do next: " + _NEXT_STEP[
+                      "THEFT" if case["kind"] == "THEFT" else outcome if outcome in ("RELEASED", "RELEASE_REFUSED") else "OTHER"])
+        # Bangla and Banglish closings are built by code from fixed sentences and the figures: a model's Banglish read badly
+        # in the run records (literal idioms, invented reasons), and a closing text must be exact.
         made = await ask_json("closing_message", system, facts, _TEXT_SCHEMA, max_tokens=350,
-                              ctx={"run_key": case["run_key"], "case_id": case["case_id"]}) if use_model else None
-        to_caller = (made or {}).get("message") or OUTCOME_TEXT.get(lang, OUTCOME_TEXT["en"])[outcome]
+                              ctx={"run_key": case["run_key"], "case_id": case["case_id"]}) if use_model and lang == "en" else None
+        to_caller = (made or {}).get("message") or (OUTCOME_TEXT.get(lang, OUTCOME_TEXT["en"])[outcome] + _figures(case, outcome, lang))
     to_caller = _hide_other_accounts(to_caller, s.get("caller_accounts", []))
 
     banks = ", ".join(case["banks"])
     accounts = []
     for acct, memo in s.get("accounts", {}).items():
         signs = "; ".join((memo.get("suspicious") or [])[:3] + (memo.get("honest") or [])[:2])
+        if not signs and memo.get("decision") == "FREEZE" and memo.get("hop") == 1:
+            signs = "direct receiver of the reported transfer; no warning sign on the account; frozen on the light check of CN-02 s.3, the owner's part unknown"
         accounts.append(f"{acct} ({memo.get('bank')}, hop {memo.get('hop')}): {memo.get('decision', '?')} - {signs or 'no signals'}")
     freezes = [f"{f['freeze_id']} {f['account_id']} {f['amount']:,} Tk {f['kind']} {f['status']} basis {f['basis']}"
                for f in db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))]
