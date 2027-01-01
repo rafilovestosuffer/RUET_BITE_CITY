@@ -4,7 +4,7 @@ import { icon } from "./icons.js";
 import { btn, badge, bankTags, panel, padded, strip, field, facts, dataTable, filterBar, has, dialog, confirmAction, toast, empty, tabs, toggle, outcomeName } from "./ui.js";
 import { heading, signOut } from "./shell.js";
 import { hourChart, rankBars } from "./charts.js";
-import { loadCases, caseTable, moneyPanel, statusRows, priorityRows, bankRows, tally } from "./cases.js";
+import { loadCases, caseTable, moneyPanel, statusRows, priorityRows, bankRows, tally, reviewPanels } from "./cases.js";
 
 const portalBadge = s => badge(s === "ACTIVE" ? "Portal open" : "Portal suspended", s === "ACTIVE" ? "good" : "bad");
 const officerBadge = s => badge({ APPROVED: "Approved", PENDING: "Waiting for approval", SUSPENDED: "Suspended" }[s] || s, { APPROVED: "good", PENDING: "warn", SUSPENDED: "bad" }[s]);
@@ -37,8 +37,8 @@ export function overview(page) {
       strip([[count(o.totals.cases), "cases", "#/admin/cases"], [count(open.length), "open"], [count(high), "high priority"], [`${o.banks.filter(b => b.status === "ACTIVE").length} of ${o.banks.length}`, "bank portals open", "#/admin/banks"], [count(waiting.length), "officers waiting", "#/admin/banks"],
         [count(o.events.c), `city events, ${count(o.events.waiting)} in progress`, "#/admin/activity"], [usd(o.llm.cost), `LLM cost, ${count(o.llm.calls)} calls`, "#/admin/cost"]]),
       needs.length ? panel("Needs the admin", h("ul", { class: "needs" }, needs)) : null,
+      reviewPanels(cases),
       resiliencePanel(o.resilience),
-      panel("Latest cases", caseTable([...cases].sort((x, y) => (y.status === "OPEN") - (x.status === "OPEN") || (y.opened_at > x.opened_at ? 1 : -1)).slice(0, 6), ["name", "priority", "status", "about", "banks", "money"], { none: ["No cases yet", "A case appears when a customer's message needs one."] })),
       h("div", { class: "trio" }, panel("Cases opened per hour", hourChart(cases)), panel("Where cases stand", rankBars(statusRows(cases))), panel("Cases by bank", rankBars(bankRows(cases)), h("p", { class: "foot" }, "A case that crosses banks counts at each of them."))),
       h("div", { class: "duo" }, panel("Latest activity", stepList(a.steps.slice(0, 7))), panel("Open cases by priority", rankBars(priorityRows(cases), count, "No open cases."), closed.length ? h("p", { class: "foot" }, `${closed.length} of ${cases.length} cases are closed.`) : null)));
   });

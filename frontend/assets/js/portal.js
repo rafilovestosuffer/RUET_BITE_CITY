@@ -4,19 +4,19 @@ import { icon } from "./icons.js";
 import { btn, badge, panel, padded, strip, field, dataTable, filterBar, has, dialog, confirmAction, toast, freezeBadge, freezeKind, tabs, empty } from "./ui.js";
 import { heading } from "./shell.js";
 import { hourChart, rankBars } from "./charts.js";
-import { loadCases, caseTable, moneyPanel, statusRows, priorityRows } from "./cases.js";
+import { loadCases, caseTable, moneyPanel, statusRows, priorityRows, reviewPanels } from "./cases.js";
 import { settingsPage } from "./admin.js";
 
 export function overview(page) {
   const body = h("div", { class: "stack" });
   fill(page.root, heading("Overview", `Cases and freezes that involve ${BANKS[session.user.bank_id]}.`, h("a", { class: "btn primary", href: "#/portal/cases" }, "Open all cases")), body);
   page.live(body, async () => { const [cases, freezes, notices] = await Promise.all([loadCases(), api("/portal/freezes" + runQuery()), api("/portal/notices")]); return { cases, freezes, notices }; }, ({ cases, freezes, notices }) => {
-    const open = cases.filter(c => c.status === "OPEN"), held = freezes.filter(f => ["ACTIVE", "STARTING", "UNDER_REVIEW"].includes(f.status)), first = open.filter(c => c.urgent || c.unsure);
+    const open = cases.filter(c => c.status === "OPEN"), held = freezes.filter(f => ["ACTIVE", "STARTING", "UNDER_REVIEW"].includes(f.status));
     fill(body, moneyPanel(cases),
       strip([[count(cases.length), "cases", "#/portal/cases"], [count(open.length), "open"], [count(priorityRows(cases)[0][1]), "high priority"], [count(held.length), "freezes at your bank", "#/portal/freezes"], [taka(held.reduce((t, f) => t + f.amount, 0)), "held at your bank", "#/portal/freezes"], [count(held.filter(f => f.kind === "TEMPORARY").length), "temporary freezes", "#/portal/freezes"]]),
-      panel("Look at these first", caseTable(first, ["name", "priority", "status", "about", "banks", "risk"], { size: 5, none: ["Nothing urgent", "No open case at your bank is urgent or unsure."] })),
+      reviewPanels(cases, { mine: c => c.urgent || c.unsure, risk: true }),
       h("div", { class: "trio" }, panel("Cases opened per hour", hourChart(cases)), panel("Where cases stand", rankBars(statusRows(cases))), panel("Open cases by priority", rankBars(priorityRows(cases), count, "No open cases."))),
-      h("div", { class: "duo" }, panel("Recently closed", caseTable(cases.filter(c => c.status !== "OPEN").slice(0, 5), ["name", "status", "about"], { none: ["No closed cases yet"] })),
+      h("div", { class: "duo" }, panel("Recently closed", caseTable(cases.filter(c => c.status !== "OPEN").sort((a, b) => ((b.closed_at || "") > (a.closed_at || "") ? 1 : -1)).slice(0, 5), ["name", "status", "about"], { none: ["No closed cases yet"] })),
         panel("Your bank's notices", notices.length ? h("ul", { class: "plainlist pad" }, notices.slice(0, 3).map(n => h("li", {}, h("b", {}, n.title), h("p", {}, n.body), h("small", {}, ago(n.updated))))) : empty("No notices yet", "Write one and the service uses it in its next answer.", h("a", { class: "btn", href: "#/portal/notices" }, "Write a notice")))));
   });
 }

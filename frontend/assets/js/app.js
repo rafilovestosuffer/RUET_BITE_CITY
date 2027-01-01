@@ -27,7 +27,8 @@ const stop = (title, text, href, label) => h("div", { class: "state full" }, ico
 function route() {
   page?.leave(); document.querySelectorAll("dialog").forEach(d => d.remove());
   page = new Page(document.createElement("div"));
-  const [area = "", name = "", ...rest] = location.hash.replace(/^#\/?/, "").split("/").map(x => { try { return decodeURIComponent(x); } catch { return x; } });
+  const [path, query = ""] = location.hash.replace(/^#\/?/, "").split("?");
+  const [area = "", name = "", ...rest] = path.split("/").map(x => { try { return decodeURIComponent(x); } catch { return x; } });
   document.title = "Golden Hour";
   if (area === "register") return registerPage(app);
   if (area === "pending") return pendingPage(app);
@@ -42,7 +43,12 @@ function route() {
   if (wrong && (area === "admin" || area === "portal")) page.root.append(stop("You cannot open this page", isAdmin() ? "The bank portal is for bank officers. You are signed in as the service admin." : "The admin portal is for the team that runs the service. You are signed in as a bank officer.", home, "Go to overview"));
   else if (wrong || !view) page.root.append(stop("This page does not exist", "The address may be old or mistyped.", home, "Go to overview"));
   else if (name === "cases" && rest.length >= 2) caseView(page, rest[0], rest[1]);
-  else view(page, states[mine + name] ||= {});
+  else {
+    const state = states[mine + name] ||= {};
+    // a link such as #/admin/cases?status=Recovered sets that page's filters once; the address is then cleaned
+    if (query) { for (const k of ["q", "date", "priority", "status", "kind", "bank"]) delete state[k]; Object.assign(state, Object.fromEntries(new URLSearchParams(query)), { page: 0 }); history.replaceState(null, "", "#/" + path); last = location.hash; }
+    view(page, state);
+  }
   document.title = `${page.root.querySelector("h1")?.firstChild?.textContent || (rest[1] ? `Case ${rest[1]}` : "Golden Hour")} | Golden Hour`;
 }
 window.addEventListener("hashchange", route);
