@@ -68,5 +68,8 @@ if _static.exists():
 
     @app.get("/{path:path}")
     async def spa(path: str):
-        target = _static / path
-        return FileResponse(target if path and target.is_file() else _static / "index.html")
+        """A file of the front end, or the app's page. Never a file outside the front-end folder, whatever the path says
+        (`..%2f.env` would otherwise leave it)."""
+        target = (_static / path).resolve()
+        inside = target.is_relative_to(_static)
+        return FileResponse(target if path and inside and target.is_file() else _static / "index.html")

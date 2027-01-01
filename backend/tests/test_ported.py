@@ -328,3 +328,16 @@ def test_when_a_bank_comes_back_the_freeze_is_sent_before_the_watch():
     finally:
         engine.city, outbox.city = real_engine, real_outbox
     assert sent == ["REQUEST_FREEZE", "WATCH_ACCOUNT"]                                                      # queued watch first, sent freeze first
+
+
+# ---- the front-end file route ------------------------------------------------------------------------------
+
+def test_the_file_route_never_serves_a_file_outside_the_front_end_folder():
+    from pathlib import Path
+    from app import main
+
+    page = Path(main._static / "index.html").resolve()
+    for path in ("../.env", "../README.md", "..\\README.md", "../backend/app/config.py", "assets/../../Dockerfile", "/etc/passwd", "C:/Windows/win.ini"):
+        assert Path(asyncio.run(main.spa(path)).path).resolve() == page, path
+    inside = asyncio.run(main.spa("assets/js/app.js"))
+    assert Path(inside.path).resolve() == (main._static / "assets" / "js" / "app.js").resolve()
