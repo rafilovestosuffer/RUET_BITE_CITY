@@ -126,7 +126,9 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
     read = await read_statement(info, answer.get("text", ""), ctx)
     s.setdefault("statements", []).append({"id": answer.get("evidence_id"), "info": info, "read": read})
     if read.get("story") and read["story"] != "NOT_STATED":
-        s["story"] = read["story"]
+        s.setdefault("stories", []).append(read["story"])
+        if s.get("story", "NOT_STATED") == "NOT_STATED" or read["story"] in THEFT_STORY:
+            s["story"] = read["story"]   # a later answer can add a theft story, but one vague answer does not erase it
     if read.get("source_of_money") and read["source_of_money"] != "NOT_STATED":
         s["source"] = {"kind": read["source_of_money"], "payer": read.get("payer_described", "")}
     for ref in read.get("transfer_refs", []):
@@ -302,6 +304,10 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     if approval and approval.get("amount", 0) >= want:
         have.add(APPROVAL)
     plan = plan_freeze(policy, want, have, now[11:16], set(memo["lessons"]))
+    own_limit = (policy.permanent or {}).get("approval_above", -1)
+    if APPROVAL in plan.missing and memo.get("approval_refused") and own_limit > 0:
+        want = min(want, own_limit)   # the approval was refused: freeze what the desk may freeze on its own authority
+        plan = plan_freeze(policy, want, have, now[11:16], set(memo["lessons"]))
     if not plan.basis:
         if fresh:
             memo["said"] = said
@@ -398,7 +404,7 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
             if temp and temp.get("renewable") and f["kind"] == "TEMPORARY" and not closing and f["status"] == "ACTIVE":
                 age = (datetime.fromisoformat(now) - datetime.fromisoformat(f["updated"])).total_seconds() / 60
                 lasts = temp.get("temporary_minutes") or 30
-                if age >= lasts - 12:
+                if age >= min(8, max(lasts - 20, 4)):   # a renewal itself takes about 6 city minutes
                     n = _requests_sent(case, f["account_id"])
                     body = {"account_id": f["account_id"], "amount": f["amount"], "basis": temp["basis"], "evidence": evidence}
                     if await issue(case, "REQUEST_FREEZE", body, f"freeze:{f['account_id']}:{n}", "renew temporary freeze", [f["bank"]]):
@@ -485,7 +491,9 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         save_case(case)
         return
 
-    if story in NOT_THEFT and not db.rows("SELECT 1 FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE')", (run_key, case_id)):
+    told = set(s.get("stories", [])) | ({story} if story != "NOT_STATED" else set())
+    suspects = [a for a in s.get("accounts", {}).values() if a.get("verdict") == "SUSPECT"]
+    if told and told <= set(NOT_THEFT) and not suspects and not db.rows("SELECT 1 FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE')", (run_key, case_id)):
         await close(case, "REJECTED", [
             "The caller describes a quarrel over goods or a payment sent by mistake." if story == "GOODS_DISPUTE"
             else "The caller says they sent the money themselves by mistake.",
@@ -508,6 +516,13 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
 
     seeds = list(s["transfers"].values())
     s["stolen"] = sum(t["amount"] for t in seeds)
+    for f in s.get("files", []):   # a file read before the transfer was known is checked again
+        read = f.get("read", {})
+        if not f.get("matches") and (set(read.get("transfer_refs", [])) & set(s["transfers"]) or
+                                     (not read.get("transfer_refs") and read.get("amount") in {t["amount"] for t in seeds})):
+            f["matches"] = True
+            step(run_key, case_id, f"The file {f.get('name', f['id'])} matches the bank records", "usable as evidence",
+                 reasons=["Its transfer id or amount equals the transfer now identified."], evidence=[f["id"]], banks=case["banks"])
     case["stolen"] = s["stolen"]
     holdings = await trace(city, _run_id(run_key), seeds)
     if not s.get("traced_once"):
@@ -696,11 +711,12 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
         await asyncio.sleep(0.15)
     if not row:
         return None
-    if row["status"] == "DONE":
-        return row["case_id"]
-    db.run("UPDATE actions SET status='DONE', result=? WHERE idem=?", (db.dumps(result), row["idem"]))
     body, case_id, now = db.loads(row["body"], {}), row["case_id"], city_now(run_key)
     async with lock_for(run_key, case_id):
+        # Marked done inside the case lock, together with its effects, so advance() never sees a half-applied result.
+        if db.row("SELECT status FROM actions WHERE idem=?", (row["idem"],))["status"] == "DONE":
+            return case_id
+        db.run("UPDATE actions SET status='DONE', result=? WHERE idem=?", (db.dumps(result), row["idem"]))
         case = load_case(run_key, case_id)
         s = case["state"]
         kind, status = row["type"], result.get("status")

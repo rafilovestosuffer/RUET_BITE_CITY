@@ -159,7 +159,12 @@ async def advance(run_key: str, case_id: str, force_close: bool = False) -> None
     await engine.advance(run_key, case_id, closing=(run.get("swept") or 0) >= 2, force_close=force_close)
 
 
-def _find_theft_case(run_key: str, refs: list[str], customer_id: str) -> dict | None:
+def _name_tokens(*names: str) -> set[str]:
+    return {t for n in names for t in (n or "").lower().replace(".", " ").split() if len(t) >= 3}
+
+
+def _find_theft_case(run_key: str, refs: list[str], customer: dict, read: dict) -> dict | None:
+    """The case this message belongs to: same transfer, same customer, or the same theft told by another person."""
     cases = [load_case(run_key, c["case_id"]) for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND kind='THEFT' ORDER BY opened_at", (run_key,))]
     for case in cases:
         known = set(case["state"].get("transfers", {})) | set(case["state"].get("claimed_refs", []))
@@ -167,8 +172,17 @@ def _find_theft_case(run_key: str, refs: list[str], customer_id: str) -> dict | 
             return case
     if not refs:
         for case in cases:
-            if case["status"] == "OPEN" and case["customer_id"] == customer_id:
+            if case["status"] == "OPEN" and case["customer_id"] == customer["id"]:
                 return case
+    amount = read.get("amount") or 0
+    mine = _name_tokens(customer.get("name", ""), read.get("other_person_name", ""))
+    for case in cases:   # a relative reporting the same theft: same amount and the same person's name
+        s = case["state"]
+        if refs and s.get("transfers"):
+            continue     # both name a transfer and they differ: two matters
+        same_amount = amount and amount in ({s.get("stolen"), s.get("claimed_amount")} | {t["amount"] for t in s.get("transfers", {}).values()})
+        if same_amount and mine & _name_tokens(s.get("caller_name", ""), s.get("named_victim", "")):
+            return case
     return None
 
 
@@ -219,11 +233,14 @@ async def on_message(run_key: str, m: dict) -> None:
         step(run_key, None, "Replied without opening a case", "no request found in the message",
              reasons=["Nothing to investigate, so no case is opened and no action is taken."], message_id=m["id"], banks=[m["bank"]])
     db.run("UPDATE messages SET handled=? WHERE run_key=? AND message_id=?", (handled, run_key, m["id"]))
+    # the cost of reading a message belongs to the case that message ended up in
+    db.run("UPDATE llm_calls SET case_id=(SELECT case_id FROM messages WHERE run_key=? AND message_id=?) WHERE run_key=? AND message_id=? AND case_id IS NULL",
+           (run_key, m["id"], run_key, m["id"]))
 
 
 async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> str:
     run_id, customer = m["run_id"], m["customer"]
-    existing = _find_theft_case(run_key, refs, customer["id"])
+    existing = _find_theft_case(run_key, refs, customer, read)
     if existing and existing["status"] == "OPEN":
         async with engine.lock_for(run_key, existing["case_id"]):
             case = load_case(run_key, existing["case_id"])
@@ -243,7 +260,8 @@ async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> st
                 if ref not in s.setdefault("claimed_refs", []):
                     s["claimed_refs"].append(ref)
             step(run_key, case["case_id"], "Another message about the same theft was added to this case", read.get("summary", ""),
-                 reasons=["It names the same transfer or comes from the same customer, so it is one matter, not two."], message_id=m["id"], banks=case["banks"])
+                 reasons=["It names the same transfer, comes from the same customer, or reports the same amount for the same person: one matter, not two."],
+                 message_id=m["id"], banks=case["banks"])
             for att in m.get("attachments", []):
                 await engine.take_in_file(case, att)
             save_case(case)
@@ -254,7 +272,9 @@ async def theft_intake(run_key: str, m: dict, read: dict, refs: list[str]) -> st
     db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
     state = {"language": read.get("language", "en"), "story": read.get("story", "NOT_STATED"), "claimed_refs": refs,
              "claimed_amount": read.get("amount") or 0, "caller_accounts": customer.get("accounts", []), "messages": [m["id"]],
-             "speaks_for_someone_else": read.get("speaks_for_someone_else", False), "stolen": 0}
+             "speaks_for_someone_else": read.get("speaks_for_someone_else", False), "stolen": 0,
+             "caller_name": customer.get("name", ""), "named_victim": read.get("other_person_name", ""),
+             "stories": [read["story"]] if read.get("story") not in (None, "NOT_STATED") else []}
     if existing:   # the matter was already handled and closed
         case = new_case(run_key, case_id, "DUPLICATE", m["bank"], customer["id"], state, read.get("summary", "")[:140])
         case["state"]["caller_owns"] = any(t["from_account"] in customer.get("accounts", []) for t in existing["state"].get("transfers", {}).values())
