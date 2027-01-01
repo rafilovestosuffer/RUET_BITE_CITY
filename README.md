@@ -27,6 +27,7 @@ When stolen money moves between banks, this service moves faster than the crew.
 
 - [Overview](#overview)
 - [Features](#features)
+- [Logins for judges](#logins-for-judges)
 - [Screenshots](#screenshots)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
@@ -69,6 +70,17 @@ Banglish or English, and the bank passes the message on. From there, with nobody
 
 One exception to the privacy row: a scanned page goes to the vision model as an image and cannot be masked first. What the
 model reads from it is masked before it is stored.
+
+## Logins for judges
+
+| Role | Sign in at | Email | Password |
+|---|---|---|---|
+| Service admin | [Admin panel](https://golden-hour-production-7913f8fe.up.railway.app/#/login/admin) | `admin@goldenhour.app` | `Adm-rqKv2ZpcQujV` |
+| Byte City Bank officer | [Bank portal](https://golden-hour-production-7913f8fe.up.railway.app/#/login) | `officer.bcb@goldenhour.app` | `Bcb-ltldqFlSfvt-` |
+| Neon Bank officer | [Bank portal](https://golden-hour-production-7913f8fe.up.railway.app/#/login) | `officer.neon@goldenhour.app` | `Neo-0xZpBVpLzDql` |
+
+The admin sees every bank. Each officer sees only the cases that involve their own bank. These accounts exist only for judging
+this event. Please do not change the city connection or restart the backend while a run is being played.
 
 ## Screenshots
 
