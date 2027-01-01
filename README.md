@@ -21,7 +21,7 @@ payment note can never become an instruction.
 |---|---|
 | `backend/` | The server (FastAPI, PostgreSQL): event API, case engine, admin and portal API |
 | `frontend/` | Admin panel and bank portal (plain ES modules, served by the backend) |
-| `docs/` | [Decisions and rejected options](docs/DECISIONS.md), [limits](docs/LIMITS.md), [architecture diagrams](docs/architecture.md), [runbook](docs/RUNBOOK.md) |
+| `docs/` | [Decisions and rejected options](docs/DECISIONS.md), [limits](docs/LIMITS.md), [architecture diagrams](docs/architecture.md), [code tour](docs/CODE_TOUR.md), [runbook](docs/RUNBOOK.md) |
 | `tools/` | Document download, rule-card builder, test harness |
 | `backend/prepared/rule_cards.json` | The bank documents turned into rule cards (built once, before any run) |
 
