@@ -1,12 +1,13 @@
 // Signing in, asking for access, waiting for approval. The server decides; these pages only ask it.
 import { h, fill, api, session, BANKS } from "./core.js";
 import { icon } from "./icons.js";
-import { btn, field, moneyBar } from "./ui.js";
+import { btn, field } from "./ui.js";
 import { signOut, logo, skyline } from "./shell.js";
 
 const frame = (...form) => h("div", { class: "door" },
-  h("section", { class: "pitch" }, h("div", { class: "brand" }, logo(), h("b", {}, "Golden Hour"), h("span", {}, "Fraud response for the banks of Byte City")), h("div", {}, h("p", { class: "say" }, "Stolen money crosses five banks in minutes. This service follows it and asks each bank to freeze it in time."),
-    h("div", { class: "sample" }, moneyBar({ stolen: 130000, frozen: 86000, cash: 14000 }), h("small", {}, "Example: a 130,000 Tk theft while the case is still open"))), h("p", { class: "fine" }, "For bank fraud desks and the service admin. Customers write through their own bank."), skyline()),
+  h("section", { class: "pitch" },
+    h("div", { class: "pitch-center" }, logo(), h("b", { class: "pitch-title" }, "Golden Hour"), h("p", { class: "pitch-sub" }, "Autonomous cross-bank fraud response for Byte City.")),
+    skyline()),
   h("main", { class: "form" }, form));
 
 function password(extra = {}) {
