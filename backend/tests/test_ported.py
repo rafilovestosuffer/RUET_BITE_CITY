@@ -221,7 +221,8 @@ def test_a_correction_is_used_only_for_an_account_with_similar_signs():
               ("NEON", run_key, "K-1", corrected, "FREEZE", pattern, "HONEST_RECEIVER", "a tenant paying rent", "officer@neon.example", 0))
     same_signs = engine._similar_correction("NEON", pattern, ["DEALT_ONCE", "NEW_ACCOUNT"], run_key, "K-2")
     assert same_signs and same_signs["alike"] == 1.0
-    assert engine._similar_correction("NEON", pattern, ["MOVED_ON_FAST", "SEVERAL_STRANGERS", "NEW_ACCOUNT"], run_key, "K-2") is None   # a different situation
+    different = engine._similar_correction("NEON", pattern, ["MOVED_ON_FAST", "SEVERAL_STRANGERS", "NEW_ACCOUNT"], run_key, "K-2")
+    assert different["alike"] == 0.25 and different["alike"] < engine.SIMILAR_ENOUGH   # a different situation: named in the record, never applied
     assert engine._similar_correction("NEON", pattern, ["DEALT_ONCE", "NEW_ACCOUNT"], run_key, "K-1") is None                         # never its own case
     assert engine._similar_correction("DOEL", pattern, ["DEALT_ONCE", "NEW_ACCOUNT"], run_key, "K-2") is None                         # never another bank
 
@@ -267,6 +268,12 @@ def test_a_correction_changes_the_next_similar_decision_end_to_end_and_old_recor
     last = db.row("SELECT reasons, unsure, basis FROM case_steps WHERE run_key=? AND case_id='K-4' ORDER BY id DESC LIMIT 1", (run_key,))
     assert "Decision kept" in last["reasons"] and "an officer corrected a similar decision" in last["unsure"]
     assert last["basis"] == "CN-02"                                           # every decision step names the document it rests on
+    # the same kind of decision on an account with other signs: the correction is named as considered, and changes nothing
+    db.run("UPDATE case_steps SET detail=? WHERE id=?", (db.dumps({**detail, "signs": ["MOVED_ON_FAST", "SEVERAL_STRANGERS", "OTHER_VICTIMS"]}), judged["id"]))
+    apart = decide("K-5")
+    assert apart["decision"] == "FREEZE" and apart.get("correction_considered") and not apart.get("correction")
+    shown = db.row("SELECT reasons FROM case_steps WHERE run_key=? AND case_id='K-5' ORDER BY id DESC LIMIT 1", (run_key,))["reasons"]
+    assert "considered and not applied" in shown and "0% of the signs" in shown
 
 
 def test_a_caller_whose_transfer_was_never_found_is_not_told_the_account_is_not_theirs():

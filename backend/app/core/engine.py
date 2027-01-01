@@ -505,6 +505,7 @@ async def _keep_watch(case: dict, h: Holding, now: str) -> None:
 def _similar_correction(bank: str, pattern: str, signs: list[str], run_key: str, case_id: str) -> dict | None:
     """The newest officer correction that fits this account: same bank, account type, verdict and decision, and at least
     60% of the same signs as the account the officer corrected. A correction about a different situation is left alone."""
+    nearest = None
     for fix in db.rows("SELECT * FROM corrections WHERE bank=? AND pattern=? ORDER BY id DESC LIMIT 20", (bank, pattern)):
         if fix["run_key"] == run_key and fix["case_id"] == case_id:
             continue
@@ -513,7 +514,8 @@ def _similar_correction(bank: str, pattern: str, signs: list[str], run_key: str,
         share = alike(signs, kept if isinstance(kept, list) else sign_codes(corrected.get("signals") or {}))
         if share >= SIMILAR_ENOUGH:
             return {**fix, "alike": share}
-    return None
+        nearest = nearest or {**fix, "alike": share}
+    return nearest      # the newest correction of the same kind about a different situation: it is named in the record, not applied
 
 
 def _requests_sent(case: dict, account: str) -> int:
@@ -564,6 +566,11 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     pattern = f"{decision}|{h.bank}|{(kind or '?').upper()}|{judged['verdict']}"
     sign_names = sign_codes(judged)
     fix = _similar_correction(h.bank, pattern, sign_names, run_key, case_id)
+    if fix and fix["alike"] < SIMILAR_ENOUGH:
+        why = [f"Officer correction #{fix['id']} ({fix['reason_code'].replace('_', ' ').lower()}) on a decision of the same kind was considered and "
+               f"not applied: this account shows only {round(100 * fix['alike'])}% of the signs of the account the officer corrected, "
+               "so it is a different situation."] + why
+        memo["correction_considered"], fix = fix["id"], None
     if fix:
         # bounded: a correction can stop a freeze, but it can start one only where the account itself shows a warning sign;
         # an honest-looking account with none is watched more closely instead, and every request still passes the bank-rule check
