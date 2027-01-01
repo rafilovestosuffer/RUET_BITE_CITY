@@ -30,7 +30,7 @@ From the deployed links, no slides. One member drives, one speaks. Diagrams: [ar
 | How do you pick the bank's rule? | Rule cards built once by an LLM; chosen by code: issuer, effective date, circular over manual, replaced documents out. The planted "emergency directive" has no force because its issuer is not a bank. (`core/rules.py`) |
 | What if your rule card is wrong? | A pre-check runs before every request; if the bank still rejects, its reason is stored as a lesson for the run and the next request is corrected. (failures tab) |
 | A bank is down? | The action is kept and retried with the same idempotency key, so the bank never gets it twice; other banks keep going. |
-| What does a restart lose? | Nothing: show it. |
+| What does a restart lose? | In our tests, nothing: events are stored before the 200, missed ones are fetched from the inbox, and each action keeps its key. Not yet measured on the real host. |
 | What may a second bank see? | Its own legs in full; of other banks' legs only bank, amount and status. The bank comes from the signed session, not from the request. (`api/views.py`) |
 | How do you avoid freezing twice or too much? | Each request has a key; the total frozen for a theft never exceeds the stolen amount; a freeze never exceeds what was traced into that account. |
 | When do you NOT act? | Goods quarrels, payments sent by mistake, honest receivers, a later account with fewer than two warning signs, requests about someone else's account. Each with a written reason. |

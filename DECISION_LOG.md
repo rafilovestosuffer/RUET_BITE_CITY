@@ -32,3 +32,8 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   Evidence: D8 (2 x 25,000) and D9 (20,000 + 22,000 + 18,000 = 60,000) in the Test Runner.
 - D11 10:02 (locked) Release requests from a login that does not own the account go through the full check of City Notice 2:
   one-time code + recent activity; a SIM change within 72 hours makes the code worthless.
+- D12 10:50 (locked) After the independent review (docs/VERIFICATION.md): caller files are evidence only when transfer id and amount
+  agree with the records; a real transfer without a theft story or a warning sign is watched, not frozen; release needs the
+  statement the bank's document asks for; non-owners get a fixed safe text; actions are retried by the housekeeper with their
+  stored key and marked done only after their effects are saved; near the run's end closing texts come from templates.
+- D13 10:52 (locked) The teammate's front end (commit d50cd19) replaces the first one; the server now gives map nodes opaque ids.

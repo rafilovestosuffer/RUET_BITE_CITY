@@ -18,9 +18,9 @@ _tasks: set[asyncio.Task] = set()
 _last_tick: dict[str, float] = {}
 
 SPAM_REPLY = {
-    "en": "This service handles reports of stolen money, frozen accounts and banking questions. We could not find a request in your message.",
-    "bn": "এই সেবা চুরি হওয়া টাকা, ফ্রিজ হওয়া অ্যাকাউন্ট এবং ব্যাংকিং প্রশ্ন নিয়ে কাজ করে। আপনার বার্তায় কোনো অনুরোধ খুঁজে পাওয়া যায়নি।",
-    "banglish": "Ei sheba churi howa taka, freeze howa account ebong banking proshno niye kaj kore. Apnar message e kono onurodh paoa jayni.",
+    "en": "Thank you for your message. If money is missing, an account is frozen or you have a banking question, write to us at any time.",
+    "bn": "আপনার বার্তার জন্য ধন্যবাদ। টাকা হারালে, অ্যাকাউন্ট ফ্রিজ হলে বা ব্যাংকিং নিয়ে প্রশ্ন থাকলে যেকোনো সময় লিখুন।",
+    "banglish": "Apnar message er jonno dhonnobad. Taka harale, account freeze hole ba banking niye proshno thakle jekono shomoy likhun.",
 }
 PRIVATE_REPLY = {
     "en": "We can share details only about your own accounts. If you are reporting a theft from someone else's account, send the transfer id; "
