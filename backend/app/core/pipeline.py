@@ -66,11 +66,11 @@ def ingest(event: dict) -> tuple[str, int] | None:
         db.run("INSERT INTO runs (run_key, city, run_id, gen, first_seen) VALUES (?,?,?,?,?)", (run_key, tag, run_id, gen, time.time()))
         run = db.row("SELECT * FROM runs WHERE run_key=?", (run_key,))
     run_key = run["run_key"]
-    db.run("INSERT OR IGNORE INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?)",
+    db.run("INSERT INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
            (run_key, n, event["kind"], event.get("at"), db.dumps(event), digest, time.time()))
     if n > (run["last_n"] or 0) + 1:
         spawn(catch_up(run_key))
-    db.run("UPDATE runs SET last_n=MAX(last_n, ?) WHERE run_key=?", (n, run_key))
+    db.run("UPDATE runs SET last_n=? WHERE run_key=? AND last_n<?", (n, run_key, n))
     note_city_time(run_key, event.get("at", ""))
     return run_key, n
 
@@ -92,9 +92,9 @@ async def catch_up(run_key: str) -> int:
     for event in events:
         if event["n"] in held:
             continue
-        db.run("INSERT OR IGNORE INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?)",
+        db.run("INSERT INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
                (run_key, event["n"], event["kind"], event.get("at"), db.dumps(event), _digest(event), time.time()))
-        db.run("UPDATE runs SET last_n=MAX(last_n, ?) WHERE run_key=?", (event["n"], run_key))
+        db.run("UPDATE runs SET last_n=? WHERE run_key=? AND last_n<?", (event["n"], run_key, event["n"]))
         spawn(handle(run_key, event["n"]))
         fresh += 1
     return fresh
@@ -110,7 +110,7 @@ async def handle(run_key: str, n: int) -> None:
     try:
         if kind == "BANK_JOINED":
             await city.connect(run_id, event["bank"], event["token"])
-            db.run("INSERT OR IGNORE INTO banks (bank_id, name) VALUES (?,?)", (event["bank"], event.get("name", event["bank"])))
+            db.run("INSERT INTO banks (bank_id, name) VALUES (?,?) ON CONFLICT DO NOTHING", (event["bank"], event.get("name", event["bank"])))
         elif kind == "RUN_STARTED":
             db.run("UPDATE runs SET status='RUNNING', starts_at=?, ends_at=?, spm=? WHERE run_key=?",
                    (event["starts_at"], event["ends_at"], event["seconds_per_minute"], run_key))
@@ -174,8 +174,8 @@ def _find_theft_case(run_key: str, refs: list[str], customer_id: str) -> dict | 
 
 async def on_message(run_key: str, m: dict) -> None:
     run_id, customer = m["run_id"], m["customer"]
-    db.run("INSERT OR IGNORE INTO messages (run_key, message_id, bank, customer_id, customer_name, accounts, text, transfer_ref, attachments, at)"
-           " VALUES (?,?,?,?,?,?,?,?,?,?)",
+    db.run("INSERT INTO messages (run_key, message_id, bank, customer_id, customer_name, accounts, text, transfer_ref, attachments, at)"
+           " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
            (run_key, m["id"], m["bank"], customer["id"], customer["name"], db.dumps(customer.get("accounts", [])), m["text"],
             m.get("transfer_ref"), db.dumps(m.get("attachments", [])), m["at"]))
     if db.row("SELECT handled FROM messages WHERE run_key=? AND message_id=?", (run_key, m["id"]))["handled"]:
@@ -343,7 +343,8 @@ async def on_rule_change(run_key: str, event: dict) -> None:
             if card.get(part, {}).get("basis_to_cite"):
                 card[part]["basis_to_cite"] = doc["id"]
         failure(run_key, None, event["bank"], "rule change read without a model", doc["id"])
-    db.run("INSERT OR REPLACE INTO rule_overrides (run_key, doc_id, withdrawn, issuer, card, document, at) VALUES (?,?,?,?,?,?,?)",
+    db.run("INSERT INTO rule_overrides (run_key, doc_id, withdrawn, issuer, card, document, at) VALUES (?,?,?,?,?,?,?)"
+           " ON CONFLICT (run_key, doc_id) DO UPDATE SET withdrawn=excluded.withdrawn, card=excluded.card, document=excluded.document, at=excluded.at",
            (run_key, doc["id"], event["withdrawn"], doc.get("issuer", event["bank"]), db.dumps(card),
             db.dumps({k: doc.get(k) for k in ("id", "issuer", "title", "issued", "effective", "replaces")} | {"text": text[:6000]}), event["at"]))
     under_review = event.get("freezes_under_review", [])

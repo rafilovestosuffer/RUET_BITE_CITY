@@ -261,6 +261,16 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                                    "A freeze of reported money can be undone (City Notice 2)."]
     else:
         decision, why = "WATCH", ["Not enough to act on yet: no warning signs on this account."]
+    pattern = f"{decision}|{h.bank}|{(kind or '?').upper()}|{judged['verdict']}"
+    fix = db.row("SELECT * FROM corrections WHERE bank=? AND pattern=? ORDER BY id DESC LIMIT 1", (h.bank, pattern))
+    if fix and not (fix["run_key"] == run_key and fix["case_id"] == case_id):
+        flipped = "WATCH" if decision == "FREEZE" else "FREEZE"
+        if fix["reason_code"] in ("HONEST_RECEIVER", "NOT_A_THEFT") and decision == "FREEZE" or \
+                fix["reason_code"] == "SHOULD_HAVE_FROZEN" and decision != "FREEZE":
+            why = [f"Officer correction #{fix['id']} applied: an officer of {h.bank} marked this kind of decision as wrong "
+                   f"({fix['reason_code'].replace('_', ' ').lower()}: {fix['note']}). Decision changed from {decision} to {flipped}."] + why
+            decision = flipped
+            memo["correction"] = fix["id"]
     unsure = []
     if judged["assumed_empty_before"]:
         unsure.append(f"{h.bank} is not connected: its balance is hidden, so we assume the account was empty before")
@@ -272,13 +282,13 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     said = f"{decision}:{want}:{judged['verdict']}"
     fresh = said != memo["said"]
     if decision != "FREEZE" or want <= 0 or closing:
-        if fresh:
+        if fresh and not (decision == "FREEZE" and want <= 0):   # already covered by a freeze: nothing new to record
             memo["said"] = said
             step(run_key, case_id, f"Judged account {h.account_id} ({h.bank})",
                  {"NO_FREEZE": "not frozen", "WATCH": "watched, not frozen", "FREEZE": "nothing left to freeze here"}[decision]
                  if not (decision == "FREEZE" and closing and want > 0) else "too late in the run to start a freeze",
                  reasons=why, evidence=list(h.inflows) + [h.account_id], unsure=unsure, banks=[h.bank],
-                 detail={"received": h.received, "resting": h.resting, "moved": h.moved, "cash_out": h.cash_out, "signals": judged})
+                 detail={"received": h.received, "resting": h.resting, "moved": h.moved, "cash_out": h.cash_out, "signals": judged, "pattern": pattern})
         return memo
 
     have = {TRACE}
@@ -347,7 +357,7 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                             f"Rule: {plan.why}; it asks for {', '.join(n.replace('_', ' ').lower() for n in plan.needs)}."
                             + (f" Channel {plan.channel} because of the hour." if plan.channel else "")],
              evidence=evidence, basis=plan.basis, unsure=unsure, banks=[h.bank],
-             detail={"signals": judged, "plan": {"kind": plan.kind, "parts": plan.parts, "channel": plan.channel}})
+             detail={"signals": judged, "pattern": pattern, "plan": {"kind": plan.kind, "parts": plan.parts, "channel": plan.channel}})
     return memo
 
 
@@ -435,8 +445,8 @@ def _snapshot(case: dict, holdings: dict[str, Holding]) -> None:
                           "amount": h.cash_out, "at": ""})
     s["map"] = {"nodes": nodes, "edges": edges}
     for e in edges:
-        db.run("INSERT OR REPLACE INTO trace_edges (run_key, case_id, ref, from_account, from_bank, to_account, to_bank, amount, stolen_part, at)"
-               " VALUES (?,?,?,?,?,?,?,?,?,?)", (run_key, case_id, e["ref"], e["from"], e["from_bank"], e["to"], e["to_bank"], e["amount"], e["amount"], e["at"]))
+        db.run("INSERT INTO trace_edges (run_key, case_id, ref, from_account, from_bank, to_account, to_bank, amount, stolen_part, at)"
+               " VALUES (?,?,?,?,?,?,?,?,?,?) ON CONFLICT (run_key, case_id, ref) DO UPDATE SET amount=excluded.amount, stolen_part=excluded.stolen_part", (run_key, case_id, e["ref"], e["from"], e["from_bank"], e["to"], e["to_bank"], e["amount"], e["amount"], e["at"]))
     accounts = [n["account"] for n in nodes]
     if accounts:
         marks = ",".join("?" * len(accounts))

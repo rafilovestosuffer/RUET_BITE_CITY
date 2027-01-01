@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import events
+from .auth import seed
 from .core import pipeline
 from .core.rules import load_prepared_cards
 from .privacy.redact import mask_text
@@ -33,7 +34,8 @@ log = logging.getLogger("app")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    db.conn()
+    db.init()
+    seed()
     log.info("rule cards loaded: %s", load_prepared_cards())
     keeper = asyncio.create_task(pipeline.housekeeping())
     pipeline.spawn(pipeline.recover())
@@ -59,7 +61,7 @@ async def health() -> dict:
     return {"ok": True, "runs": runs, "events_waiting": waiting}
 
 
-_static = Path(__file__).resolve().parents[1] / "static"
+_static = Path(__file__).resolve().parents[2] / "frontend"
 if _static.exists():
     app.mount("/assets", StaticFiles(directory=_static / "assets"), name="assets")
 

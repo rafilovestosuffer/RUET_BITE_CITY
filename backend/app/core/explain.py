@@ -15,7 +15,7 @@ _ANSWER_SCHEMA = {"type": "object", "properties": {"answer": _STR, "documents_us
                                                    "could_answer": {"type": "boolean"}},
                   "required": ["answer", "documents_used", "could_answer"], "additionalProperties": False}
 
-LANGUAGE = {"bn": "Bangla (Bangla script)", "banglish": "Banglish (Bangla written in Latin letters, as the customer wrote)", "en": "plain English"}
+LANGUAGE = {"bn": "Bangla (Bangla script)", "banglish": "Banglish (Bangla written only in Latin letters, no Bangla script, as the customer wrote)", "en": "plain English"}
 
 NOT_OWNER = {
     "en": "We have received your report and acted on it under the bank's rules. Because the account is not yours, we cannot share "
@@ -63,7 +63,7 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
         to_caller = NOT_OWNER.get(lang, NOT_OWNER["en"])
     else:
         system = (f"Write the closing message to a bank customer in {LANGUAGE.get(lang, 'plain English')}. At most 90 words, kind and plain. "
-                  "Use only the facts given. Do not promise a refund. Do not name other people or show other people's account numbers or balances. "
+                  "Use only the facts given. Do not promise a refund. Do not name other people or show other people's account numbers or balances. Do not describe the other party's account (its age, type, history or owner); you may refer to the customer's own past payments. "
                   "Say what was decided, why in one sentence, and what the customer should do next (for a theft: file a police report and keep the "
                   "transfer id; for a refusal: what would change the decision).")
         made = await ask_json("closing_message", system, facts, _TEXT_SCHEMA, max_tokens=350,

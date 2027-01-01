@@ -62,7 +62,7 @@ def save_case(case: dict) -> None:
 
 
 def new_case(run_key: str, case_id: str, kind: str, bank: str, customer_id: str, state: dict, headline: str) -> dict:
-    db.run("INSERT OR IGNORE INTO cases (run_key, case_id, kind, bank, banks, customer_id, opened_at, state, headline)"
-           " VALUES (?,?,?,?,?,?,?,?,?)",
+    db.run("INSERT INTO cases (run_key, case_id, kind, bank, banks, customer_id, opened_at, state, headline)"
+           " VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
            (run_key, case_id, kind, bank, db.dumps([bank]), customer_id, city_now(run_key), db.dumps(state), headline))
     return load_case(run_key, case_id)
