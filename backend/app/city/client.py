@@ -57,17 +57,18 @@ def city_tag() -> str:
 class City:
     def __init__(self) -> None:
         self._http = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0))
-        self._gate = asyncio.Lock()
-        self._next_slot = 0.0
+        self._next_slot: dict[str, float] = {}      # per run: the city's limit is per run, so two runs never slow each other
         self._cache: dict[str, Any] = {}
 
-    async def _wait_turn(self) -> None:
-        async with self._gate:
-            now = time.monotonic()
-            wait = self._next_slot - now
-            self._next_slot = max(now, self._next_slot) + 1.0 / MAX_PER_SECOND
-        if wait > 0:
-            await asyncio.sleep(wait)
+    async def _wait_turn(self, path: str = "") -> None:
+        """Keep to MAX_PER_SECOND requests for each run (the part of the path after /runs/); everything else shares one lane."""
+        parts = path.split("?")[0].split("/")
+        lane = parts[2] if len(parts) > 2 and parts[1] == "runs" else ""
+        now = time.monotonic()
+        slot = max(now, self._next_slot.get(lane, 0.0))
+        self._next_slot[lane] = slot + 1.0 / MAX_PER_SECOND
+        if slot > now:
+            await asyncio.sleep(slot - now)
 
     async def call(self, method: str, path: str, *, json: dict | None = None, idem: str | None = None,
                    tries: int = 4, raw: bool = False) -> Any:
@@ -77,7 +78,7 @@ class City:
             headers["Idempotency-Key"] = idem
         last: Exception | None = None
         for attempt in range(tries):
-            await self._wait_turn()
+            await self._wait_turn(path)
             try:
                 r = await self._http.request(method, f"{url}/v1{path}", json=json, headers=headers)
             except httpx.HTTPError as exc:  # network trouble: outcome unknown, safe to retry with the same key

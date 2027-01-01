@@ -247,3 +247,24 @@ def test_with_no_model_a_theft_report_is_still_read_opened_and_its_answer_taken_
     step = db.row("SELECT unsure FROM case_steps WHERE run_key=? AND message_id='MSG-56' AND step='Read the message'", (run_key,))
     assert "keyword rules" in step["unsure"]                       # honesty: the record says no model read it
     assert [s["id"] for s in case["state"]["statements"]] == ["ST-56"]
+
+
+def test_two_runs_at_once_each_get_their_own_request_rate():
+    """The city allows 10 requests a second for each run: a busy run must not make the other one wait."""
+    import time
+
+    from app.city.client import MAX_PER_SECOND, City
+
+    async def play():
+        city = City()
+        began = time.monotonic()
+        for _ in range(5):
+            await city._wait_turn("/runs/R-1/accounts/BC-1")       # a busy run: five requests in a row
+        busy = time.monotonic() - began
+        began = time.monotonic()
+        await city._wait_turn("/runs/R-2/accounts/BC-2?from=x")    # the other run's first request
+        return busy, time.monotonic() - began
+
+    busy, other = asyncio.run(play())
+    assert busy >= 4 / MAX_PER_SECOND - 0.05      # the busy run is held to its rate
+    assert other < 0.05                           # the other run does not wait for it
