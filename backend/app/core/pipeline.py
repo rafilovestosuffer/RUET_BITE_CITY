@@ -163,9 +163,12 @@ async def handle(run_key: str, n: int) -> None:
                 raise LookupError(f"no watch {event['action_id']} on record yet")
             if watch:
                 t = event["transfer"]
-                step(run_key, watch["case_id"], f"Watched account {event['account_id']} moved money",
-                     f"{t['dir']} {t['amount']:,} Tk ({t.get('other_bank', '')})", evidence=[t["ref"]],
-                     reasons=["The trace is extended at once."], actor="city")
+                what = f"Watched account {event['account_id']} moved money"
+                # a watch is renewed before it ends, so for a few minutes two watches report the same transfer: one line
+                if not db.row("SELECT id FROM case_steps WHERE run_key=? AND case_id=? AND step=? AND evidence=?",
+                              (run_key, watch["case_id"], what, db.dumps([t["ref"]]))):
+                    step(run_key, watch["case_id"], what, f"{t['dir']} {t['amount']:,} Tk ({t.get('other_bank', '')})", evidence=[t["ref"]],
+                         reasons=["The trace is extended at once."], actor="city")
                 await advance(run_key, watch["case_id"])
         elif kind == "FREEZE_LAPSED":
             f = db.row("SELECT * FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, event["freeze_id"]))
@@ -576,7 +579,7 @@ async def housekeeping() -> None:
                     spawn(_sync_clock(run_key, run["run_id"]))
                     spawn(_reconcile(run_key))
                 open_cases = [c["case_id"] for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,))]
-                if left <= 1.5 and run["swept"] < 4:      # last call: close whatever is still open
+                if left <= 2.0 and run["swept"] < 4:      # last call: close whatever is still open
                     db.run("UPDATE runs SET swept=4 WHERE run_key=?", (run_key,))
                     for case_id in open_cases:
                         spawn(advance(run_key, case_id, force_close=True, last_call=True))

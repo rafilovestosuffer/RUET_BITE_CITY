@@ -26,7 +26,7 @@ _cache: dict[str, Any] = {}
 
 # Circuit breaker: when the provider is down, every message would otherwise wait out two timeouts before the keyword
 # reader takes over. After BREAK_AFTER calls in a row with no answer, the model is skipped for BREAK_FOR seconds.
-BREAK_AFTER, BREAK_FOR, BUDGET = 3, 45.0, (12.0, 8.0)     # BUDGET: seconds for the first model, then for the fallback
+BREAK_AFTER, BREAK_FOR, BUDGET = 3, 45.0, (7.0, 5.0)     # BUDGET: seconds for the first model, then for the fallback
 _failed_in_a_row = 0
 _skip_until = 0.0
 
@@ -43,7 +43,7 @@ def skip_for(seconds: float) -> float:
     return seconds
 
 
-LAST_CALL_MINUTES = 1.5     # the run's last closing sweep (core/pipeline.housekeeping)
+LAST_CALL_MINUTES = 2.0     # the run's last closing sweep (core/pipeline.housekeeping)
 
 
 def _room(ctx: dict) -> float | None:

@@ -59,7 +59,7 @@ async def deliver(run_key: str) -> list[str]:
     _running.add(run_key)
     delivered: list[str] = []
     try:
-        last_call = engine.minutes_left(run_key) <= 1.5
+        last_call = engine.minutes_left(run_key) <= 2.0
         rows = db.rows("SELECT idem, case_id, type FROM actions WHERE run_key=? AND status IN ('RETRY','PLANNED') AND created < ?",
                        (run_key, db.now() - 2))
         rows.sort(key=lambda r: FIRST.get(r["type"], 2))     # when several wait for a bank: what holds money first, watching last
