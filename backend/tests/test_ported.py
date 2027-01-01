@@ -520,3 +520,28 @@ def test_the_file_route_never_serves_a_file_outside_the_front_end_folder():
         assert Path(asyncio.run(main.spa(path)).path).resolve() == page, path
     inside = asyncio.run(main.spa("assets/js/app.js"))
     assert Path(inside.path).resolve() == (main._static / "assets" / "js" / "app.js").resolve()
+
+
+# ---- the bank's own notice wins ------------------------------------------------------------------------
+
+def test_a_notice_about_what_is_asked_is_the_only_thing_the_model_is_given(monkeypatch):
+    """Seen on the deployed service (R-121): with the notice "10 AM to 1 PM" and an older paper "10 to 4" side by side the model took the paper."""
+    from app.core import explain
+
+    asked = []
+
+    async def model(purpose, system, user, schema, **how):
+        asked.append(user)
+        return {"answer": "x", "documents_used": ["BC-N21"], "could_answer": True}
+    monkeypatch.setattr(explain, "ask_json", model)
+    ask = lambda text: asyncio.run(explain.answer_question("t:R-481:1", "BCB", text, {"language": "banglish", "question": text}, [], TODAY, {}))  # noqa: E731
+    db.run("DELETE FROM notices WHERE bank='BCB'")
+    db.run("INSERT INTO notices (bank, title, body, updated) VALUES ('BCB', 'Sunday opening hours', 'This Sunday our branches are open from 10 AM to 1 PM only.', 0)")
+    try:
+        assert ask("Robibar bank khola thakbe? koyta theke?")[1] == ["notice"]
+        assert "1 PM" in asked[-1] and "BC-N21" not in asked[-1]
+        assert ask("debit card er fee koto?")[1] == ["BC-N21"] and "Document " in asked[-1]         # about something else: the documents answer
+    finally:
+        db.run("DELETE FROM notices WHERE bank='BCB'")
+    ask("Robibar bank khola thakbe? koyta theke?")
+    assert "Document " in asked[-1] and "1 PM" not in asked[-1]          # the notice is gone: the next answer follows at once

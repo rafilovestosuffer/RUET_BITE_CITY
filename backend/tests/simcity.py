@@ -622,7 +622,7 @@ class Night:
 
 def _forget() -> None:
     """Everything the service holds in memory, as after a fresh start."""
-    for store in (engine._locks, pipeline._intake, pipeline._last_tick, pipeline._last_minute, pipeline._event_retries, outbox._running, outbox._not_before, records._clock,
+    for store in (engine._locks, engine._waiting, pipeline._last_inbox, pipeline._intake, pipeline._last_tick, pipeline._last_minute, pipeline._event_retries, outbox._running, outbox._not_before, records._clock,
                   client.city._next_slot, client.city._cache):
         store.clear()
     pipeline._tasks.clear()

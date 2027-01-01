@@ -1730,23 +1730,46 @@ async def city_outcome(run_key: str, case_id: str) -> str | None:
     return next((c.get("outcome") for c in found.get("cases", []) if c.get("case_id") == case_id), None)
 
 
+_waiting: dict[str, list[bool]] = {}     # cases with an evaluation that has not started yet: [closing, force_close, last_call] it will use
+
+
 async def advance(run_key: str, case_id: str, closing: bool = False, force_close: bool = False, last_call: bool = False) -> None:
-    async with lock_for(run_key, case_id):
-        case = load_case(run_key, case_id)
-        if not case:
-            return
-        try:
-            if case["kind"] == "THEFT":
-                await advance_theft(case, closing, force_close, last_call)
-            elif case["kind"] == "RELEASE":
-                await advance_release(case, closing, force_close, last_call)
-            plans.remember(case)        # what the decisions now aim at, and why that changed (core/plan.py)
-            save_case(case)
-        except CityError as exc:
-            failure(run_key, case_id, case.get("bank"), "step failed", f"{exc.code}: {exc.message}")
-            save_case(case)
-            if exc.code not in ("RUN_FINISHED", "RUN_NOT_FOUND"):
-                log.warning("advance %s %s: %s", run_key, case_id, exc)
+    """Evaluate a case once. If an evaluation of it is waiting for its turn already, this one joins it: that one starts later and sees
+    everything stored by now, and a burst of events costs one round of look-ups instead of one per event."""
+    key = f"{run_key}:{case_id}"
+    if key in _waiting:
+        _waiting[key] = [a or b for a, b in zip(_waiting[key], (closing, force_close, last_call))]
+        return
+    _waiting[key] = [closing, force_close, last_call]
+    lock = lock_for(run_key, case_id)
+    try:
+        await lock.acquire()
+    except BaseException:
+        _waiting.pop(key, None)
+        raise
+    try:
+        closing, force_close, last_call = _waiting.pop(key)
+        await _evaluate(run_key, case_id, closing, force_close, last_call)
+    finally:
+        lock.release()
+
+
+async def _evaluate(run_key: str, case_id: str, closing: bool, force_close: bool, last_call: bool) -> None:
+    case = load_case(run_key, case_id)
+    if not case:
+        return
+    try:
+        if case["kind"] == "THEFT":
+            await advance_theft(case, closing, force_close, last_call)
+        elif case["kind"] == "RELEASE":
+            await advance_release(case, closing, force_close, last_call)
+        plans.remember(case)        # what the decisions now aim at, and why that changed (core/plan.py)
+        save_case(case)
+    except CityError as exc:
+        failure(run_key, case_id, case.get("bank"), "step failed", f"{exc.code}: {exc.message}")
+        save_case(case)
+        if exc.code not in ("RUN_FINISHED", "RUN_NOT_FOUND"):
+            log.warning("advance %s %s: %s", run_key, case_id, exc)
 
 
 # ---- results of actions -------------------------------------------------------------------------

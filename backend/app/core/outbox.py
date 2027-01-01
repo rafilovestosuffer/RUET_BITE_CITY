@@ -63,7 +63,7 @@ async def deliver(run_key: str) -> list[str]:
     delivered: list[str] = []
     try:
         last_call = engine.minutes_left(run_key) <= 2.0
-        rows = db.rows("SELECT idem, case_id, type FROM actions WHERE run_key=? AND status IN ('RETRY','PLANNED') AND created < ?",
+        rows = db.rows("SELECT idem, case_id, type, body FROM actions WHERE run_key=? AND status IN ('RETRY','PLANNED') AND created < ?",
                        (run_key, db.now() - 2))
         rows.sort(key=lambda r: FIRST.get(r["type"], 2))     # when several wait for a bank: what holds money first, watching last
         for row in rows:
@@ -71,6 +71,10 @@ async def deliver(run_key: str) -> list[str]:
                 continue
             if await _attempt(run_key, row["case_id"], row["idem"], last_call):
                 delivered.append(row["case_id"])
+                bank = _bank(db.loads(row["body"], {}))
+                for other in rows:          # the bank is back: whatever else waits for it goes out on the next pass, a freeze first
+                    if bank and _bank(db.loads(other["body"], {})) == bank:
+                        _not_before.pop(other["idem"], None)
     except Exception:  # noqa: BLE001 - delivery must never stop the housekeeper
         log.exception("deliver %s", run_key)
     finally:

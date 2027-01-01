@@ -6,6 +6,7 @@ and it left with the transfer that caused the dip. An account's own earlier mone
 innocent person pays in later are never counted as stolen. Where a bank shows no balance
 (not connected), we assume the account was empty before, and say so.
 """
+import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
@@ -62,9 +63,9 @@ def _t(value: str) -> datetime:
 
 
 async def _load(city: City, run_id: str, h: Holding) -> None:
-    h.info = await city.account(run_id, h.account_id) or {}
+    info, history = await asyncio.gather(city.account(run_id, h.account_id), city.account_transfers(run_id, h.account_id))
+    h.info, h.history = info or {}, list(reversed(history))
     h.view = h.info.get("view", "FULL")
-    h.history = list(reversed(await city.account_transfers(run_id, h.account_id)))
 
 
 async def _settle(city: City, run_id: str, h: Holding) -> None:
@@ -124,12 +125,14 @@ async def trace(city: City, run_id: str, seeds: list[dict]) -> dict[str, Holding
         h.senders[tx["ref"]] = tx["from_account"]
         if to not in todo:
             todo.append(to)
-    rounds = 0
+    rounds, loaded = 0, set()
     while todo and rounds < 60:
         rounds += 1
+        fresh = [a for a in todo if a not in loaded]
+        if fresh:           # every account the money is known to have reached is looked up side by side: a bank far away answers each in turn
+            loaded.update(fresh)
+            await asyncio.gather(*(_load(city, run_id, holdings[a]) for a in fresh))
         h = holdings[todo.pop(0)]
-        if not h.info:
-            await _load(city, run_id, h)
         await _settle(city, run_id, h)
         for edge in h.out:
             nxt = holdings.get(edge["to"])

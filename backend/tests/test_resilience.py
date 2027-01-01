@@ -329,3 +329,28 @@ def test_drills_run_on_a_local_test_runner_and_need_a_switch_anywhere_else():
     finally:
         client.city_settings = real
         db.set_setting("drills_on_this_city", "")
+
+
+def test_when_one_request_gets_through_everything_else_waiting_for_that_bank_follows_at_once():
+    """Seen on the deployed service (R-121): the watch was delivered, and the freeze waited another minute in its own pause."""
+    run_key = "t:R-480:1"
+    _run(run_key)
+    case = new_case(run_key, "K-1", "THEFT", "DOEL", "C-1", {}, "")
+    bank = Bank(down=2)
+
+    async def play():
+        await engine.issue(case, "REQUEST_FREEZE", {"account_id": "DW-1", "amount": 5000, "basis": "DW-C11", "evidence": ["TX-1"]}, "freeze:DW-1:0", "x", ["DOEL"])
+        await engine.issue(case, "WATCH_ACCOUNT", {"account_id": "DW-1", "minutes": 30}, "watch:DW-1:0", "x", ["DOEL"])
+        db.run("UPDATE actions SET created=created-10 WHERE run_key=?", (run_key,))
+        freeze = db.row("SELECT idem FROM actions WHERE run_key=? AND type='REQUEST_FREEZE'", (run_key,))["idem"]
+        outbox._not_before[freeze] = outbox.time.time() + 60        # it has failed before and would wait a minute more
+        await outbox.deliver(run_key)           # the bank is back: the watch goes out
+        await outbox.deliver(run_key)           # and the freeze does not wait for the end of its own pause
+
+    real_engine, real_outbox = engine.city, outbox.city
+    engine.city = outbox.city = bank
+    try:
+        asyncio.run(play())
+    finally:
+        engine.city, outbox.city = real_engine, real_outbox
+    assert {r["type"]: r["status"] for r in db.rows("SELECT type, status FROM actions WHERE run_key=?", (run_key,))} == {"REQUEST_FREEZE": "SENT", "WATCH_ACCOUNT": "SENT"}

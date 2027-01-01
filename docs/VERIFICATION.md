@@ -178,3 +178,23 @@ rule, so we do not send them; without a report the temporary freeze is renewed a
 |---|---|---|
 | 87 | test-8 at judging speed (R-115, 9 s per city minute): all 8 cases closed, the same outcomes as R-59 (3 RECOVERED, 2 PARTIAL, 3 RELEASE_REFUSED), all 83 events handled, every watch report handled in the minute it came | none needed |
 | 88 | test-8 at 3 s per city minute while test suites ran on the same laptop (R-114): 2 cases not closed in time, one FREEZE_LAPSED event never handled, watches renewed in the last minutes and asked for after the end | Speed and load, not seen at judging speed. The watch part is fixed: no renewal past the end of the night, none in its last 2 minutes (D30) |
+
+## On the deployed service, as a judge would (14:49-15:20)
+
+The Test Runner was connected to the deployed service over the internet, and both full problems were played at 9 s per city minute against
+`https://golden-hour-production-7913f8fe.up.railway.app/events`.
+
+- **R-117 (test-8):** 8 of 8 cases closed with the outcomes of the local runs, 82 events handled, 337,353 Tk frozen, the same in the city's record and in ours. First freeze requests
+  0.4 to 0.8 city minutes after the message (8.6 for the one that needs a bank approval first). In the middle of it a push from a team member redeployed the service with cases
+  open: it came back, resumed one event, missed none, sent nothing twice (1.2 s).
+- **R-121 (test-7):** 5 of 5 cases closed, 67,000 Tk, both records equal. Doel Wallet was switched off for 60 s before its freeze was due: the request was kept and delivered
+  on the fourth attempt, once.
+- **Bank logins:** BCB and NEON each saw only cases that involve them; no account number, customer name or phone number of another bank in any answer; cases of others and the admin pages
+  answer 403, and 401 without a sign-in.
+
+| # | Found on the deployed service | Fix | Evidence |
+|---|---|---|---|
+| 87 | A notice written in the bank portal ("Sunday 10 AM to 1 PM") stood beside an older paper ("10 to 4"), and the model answered with the paper | When a notice is about what is asked, the model is given the notices alone (`explain.answer_question`) | 9 questions in three languages with the real model, all right; `test_a_notice_about_what_is_asked...` |
+| 88 | After an outage the watch was delivered a minute before the freeze, because each request keeps its own pause | The first request that gets through sends everything else waiting for that bank | `test_when_one_request_gets_through...` |
+| 89 | On a very fast clock (2 s per city minute) each event started its own round of look-ups; one case of a local run was still waiting for its turn when the run ended | An evaluation joins one that is waiting already; an account's look-ups run side by side; 16% fewer requests a night | 156 simulated nights, all clean |
+

@@ -11,7 +11,7 @@ from ..city.client import CityError, city, city_tag
 from ..privacy.redact import hide_codes
 from ..store import db
 from . import engine, explain, outbox
-from .records import city_now, failure, load_case, new_case, note_city_time, save_case, step
+from .records import _spm, city_now, failure, load_case, new_case, note_city_time, save_case, step
 from .rulecards import extract_card
 from .rules import _library, read_by_patterns, unread_card
 from .files import pdf_to_text_or_images
@@ -87,7 +87,7 @@ def ingest(event: dict) -> tuple[str, int] | None:
 
 
 async def catch_up(run_key: str, gap: bool = False, routine: bool = False) -> int:
-    """Fetch from the city every event we do not hold: after a restart, when a number was skipped (`gap`), and once a city minute
+    """Fetch from the city every event we do not hold: after a restart, when a number was skipped (`gap`), and every second city minute
     (`routine`), because a lost event leaves no gap until the next one comes, and that can take half the night."""
     if gap:
         await asyncio.sleep(1.5)     # events sent together can arrive in any order: fetch only what is still missing after a moment
@@ -173,9 +173,14 @@ async def handle(run_key: str, n: int) -> None:
                 # a watch is renewed before it ends, so for a few minutes two watches report the same transfer: one line
                 if not db.row("SELECT id FROM case_steps WHERE run_key=? AND case_id=? AND step=? AND evidence=?",
                               (run_key, watch["case_id"], what, db.dumps([t["ref"]]))):
+                    why = ["Money left the watched account: the trace is extended at once." if t["dir"] == "OUT" else
+                           "Money came in from elsewhere: it is not part of this theft, and the amount to freeze is unchanged."]
+                    held = db.row("SELECT COALESCE(SUM(amount),0) AS tk FROM freezes WHERE run_key=? AND account_id=? AND status='ACTIVE'",
+                                  (run_key, event["account_id"]))["tk"] if t["dir"] == "OUT" else 0
+                    if held:        # a freeze holds an amount, not the account: say so, or the line reads as if frozen money had left
+                        why.append(f"{held:,} Tk on this account is frozen and stays: only money above that amount can leave.")
                     step(run_key, watch["case_id"], what, f"{t['dir']} {t['amount']:,} Tk ({t.get('other_bank', '')})", evidence=[t["ref"]],
-                         reasons=["Money left the watched account: the trace is extended at once." if t["dir"] == "OUT" else
-                                  "Money came in from elsewhere: it is not part of this theft, and the amount to freeze is unchanged."], actor="city")
+                         reasons=why, actor="city")
                 await advance(run_key, watch["case_id"])
         elif kind == "FREEZE_LAPSED":
             f = db.row("SELECT * FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, event["freeze_id"]))
@@ -637,6 +642,7 @@ async def housekeeping() -> None:
 
 
 _last_minute: dict[str, float] = {}
+_last_inbox: dict[str, float] = {}
 
 
 async def _sync_clock(run_key: str, run_id: str) -> None:
@@ -652,7 +658,10 @@ async def _sync_clock(run_key: str, run_id: str) -> None:
     note_city_time(run_key, found.get("at") or "", exact=True)
     if found.get("ends_at"):
         db.run("UPDATE runs SET ends_at=? WHERE run_key=? AND (ends_at IS NULL OR ends_at<>?)", (found["ends_at"], run_key, found["ends_at"]))
-    await catch_up(run_key, routine=found.get("status") != "ENDED")
+    ended = found.get("status") == "ENDED"
+    if ended or time.time() - _last_inbox.get(run_key, 0) >= max(15.0, 2 * _spm(run_key)):       # every second city minute, and never more often than every 15 s
+        _last_inbox[run_key] = time.time()
+        await catch_up(run_key, routine=not ended)
 
 
 async def _deliver(run_key: str) -> None:

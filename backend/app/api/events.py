@@ -18,17 +18,22 @@ router = APIRouter()
 @router.post("/events")
 async def receive(request: Request) -> JSONResponse:
     _, key = city_settings()
-    sent = request.headers.get("authorization", "").removeprefix("Bearer ").strip()
-    if not key or not hmac.compare_digest(sent, key):
+    sent = request.headers.get("authorization", "").strip()
+    if sent[:7].lower() == "bearer ":       # the word before the key may be written in any case
+        sent = sent[7:].strip()
+    if not key or not hmac.compare_digest(sent.encode("utf-8", "replace"), key.encode()):
         return JSONResponse({"error": "WRONG_KEY"}, status_code=401)
     try:
         event = scrub(await request.json())
     except ValueError:
         return JSONResponse({"error": "INVALID_JSON"}, status_code=400)
-    if not isinstance(event, dict) or "kind" not in event:
+    if not isinstance(event, dict) or not isinstance(event.get("kind"), str):
         return JSONResponse({"error": "INVALID_BODY"}, status_code=400)
     if event["kind"] == "CONNECTION_CHECK":
         return JSONResponse({"ok": True})
+    n = event.get("n")
+    if not isinstance(event.get("run_id"), str) or not event["run_id"] or isinstance(n, bool) or not (isinstance(n, int) or (isinstance(n, str) and n.isdigit())):
+        return JSONResponse({"error": "INVALID_BODY", "needs": "run_id (text) and n (a whole number)"}, status_code=400)   # nothing we could store
     event = pipeline.protect_codes(event)
     stored = pipeline.ingest(event)
     if stored:
