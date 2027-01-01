@@ -89,7 +89,7 @@ def _play(city: City, steps) -> None:
 
 def test_an_account_is_watched_while_its_freeze_request_is_still_with_the_bank():
     """Seen in a run at judging speed: the bank took 6 city minutes to answer, 355 Tk left in that time, and nothing told us."""
-    run_key, city = "t:R-70:1", City()
+    run_key, city = "t:R-470:1", City()
     _theft(run_key)
     _pending_freeze(run_key, "DW-5", 4777)
 
@@ -104,7 +104,7 @@ def test_an_account_is_watched_while_its_freeze_request_is_still_with_the_bank()
 
 
 def test_a_watch_is_renewed_before_it_ends_by_the_banks_own_end_time_and_not_once_the_money_is_held():
-    run_key, city = "t:R-71:1", City()
+    run_key, city = "t:R-471:1", City()
     _theft(run_key)
     _pending_freeze(run_key, "DW-5", 4777)
 
@@ -142,7 +142,7 @@ def test_a_watch_is_renewed_before_it_ends_by_the_banks_own_end_time_and_not_onc
 
 
 def test_one_transfer_told_by_two_watches_on_the_same_account_is_one_line_in_the_record():
-    run_key = "t:R-72:1"
+    run_key = "t:R-472:1"
     _theft(run_key)
     for n, action in enumerate(("A-5", "A-9")):      # the first watch and its renewal overlap for a few minutes
         db.run("INSERT INTO actions (idem, run_key, case_id, type, body, purpose, created, status, action_id) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -153,7 +153,7 @@ def test_one_transfer_told_by_two_watches_on_the_same_account_is_one_line_in_the
 
     async def steps():
         for n, action in ((1, "A-5"), (2, "A-9")):
-            event = {"run_id": "R-72", "n": n, "kind": "TRANSFER_SEEN", "at": _at(34), "action_id": action, "account_id": "DW-5", "transfer": moved}
+            event = {"run_id": "R-472", "n": n, "kind": "TRANSFER_SEEN", "at": _at(34), "action_id": action, "account_id": "DW-5", "transfer": moved}
             db.run("INSERT INTO events (run_key, n, kind, at, payload, digest, received) VALUES (?,?,?,?,?,?,?)",
                    (run_key, n, "TRANSFER_SEEN", event["at"], db.dumps(event), f"d{n}", 0))
             await pipeline.handle(run_key, n)

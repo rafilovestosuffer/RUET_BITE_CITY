@@ -425,6 +425,9 @@ def test_when_a_bank_comes_back_the_freeze_is_sent_before_the_watch():
         def __init__(self):
             self.up = False
 
+        async def account(self, run_id, account_id):
+            return None
+
         async def start_action(self, run_id, case_id, body, idem):
             if not self.up:
                 from app.city.client import CityError

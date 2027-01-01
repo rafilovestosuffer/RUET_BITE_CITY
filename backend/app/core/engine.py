@@ -10,20 +10,24 @@ import logging
 import re
 from datetime import datetime, timedelta
 
-from ..city.client import CityError, city
+from ..city.client import NOT_ARRIVED, CityError, city
+from ..config import bank_of_account
 from ..privacy.redact import hide_codes, scrub
 from ..store import db
-from . import explain
+from . import explain, plan as plans
+from .plan import open_finds as _open_finds
+from .records import _spm as _speed
 from .records import city_now, failure, load_case, save_case, step
-from .rules import ACCOUNT_CHECK, APPROVAL, POLICE_REPORT, STATEMENT, TRACE, plan_freeze, policy_for, usual_activity
+from .rules import ACCOUNT_CHECK, APPROVAL, POLICE_REPORT, STATEMENT, TRACE, channel_at, plan_freeze, policy_for, seconds_to_desk_change, usual_activity
 from .trace import LIVE, SIMILAR_ENOUGH, Holding, alike, assess, sign_codes, trace
-from .understand import read_file, read_statement
+from .understand import read_file, read_statement, transfer_ids
 
 log = logging.getLogger("engine")
 _locks: dict[str, asyncio.Lock] = {}
 OPEN_ACTION = ("PLANNED", "SENT", "RETRY")
 NOT_THEFT = ("GOODS_DISPUTE", "SENT_BY_MISTAKE")
 THEFT_STORY = ("UNAUTHORISED", "TRICKED")
+RULE_BEING_READ = "the bank's new rule is still being read"
 
 
 def lock_for(run_key: str, case_id: str) -> asyncio.Lock:
@@ -42,6 +46,16 @@ def minutes_left(run_key: str) -> float:
 
 
 # ---- actions ----------------------------------------------------------------------------------
+
+def kept_error(row: dict | None, exc: CityError) -> str:
+    """The error to keep with a request that is tried again. Once an attempt may have reached the bank, that stays on record: a later
+    "the bank is down" says nothing about the earlier one, and only a request that certainly never arrived may be taken back."""
+    if row and row["status"] == "PLANNED":
+        return "STOPPED_WHILE_SENDING"          # found after a restart: it may have gone out before the process ended
+    if row and row["error"] and row["error"] not in NOT_ARRIVED:
+        return row["error"]
+    return exc.code
+
 
 async def issue(case: dict, kind: str, body: dict, key: str, purpose: str, banks: list | None = None) -> bool:
     """Start one action exactly once. Returns True if it is (now or already) on its way."""
@@ -65,7 +79,7 @@ async def issue(case: dict, kind: str, body: dict, key: str, purpose: str, banks
         # only an answer that says the request itself is wrong is final.
         final = not (exc.status in (0, 429) or exc.status >= 500)
         first = not row or not row["tries"]
-        db.run("UPDATE actions SET status=?, tries=tries+1, error=? WHERE idem=?", ("FAILED" if final else "RETRY", exc.code, idem))
+        db.run("UPDATE actions SET status=?, tries=tries+1, error=? WHERE idem=?", ("FAILED" if final else "RETRY", exc.code if final else kept_error(row, exc), idem))
         if first or final:      # one step and one failure row per action, not one per attempt
             failure(run_key, case_id, (banks or [None])[0], f"{kind} not started", f"{exc.code}: {exc.message}")
             step(run_key, case_id, f"{kind} could not be started", exc.code,
@@ -77,10 +91,76 @@ async def issue(case: dict, kind: str, body: dict, key: str, purpose: str, banks
     return True
 
 
+def _answer_in_time(case: dict, *kinds: str) -> bool:
+    """In the last two minutes of a run: is a bank's answer due while there is still time to close the case with it?"""
+    margin = max(1.0, 6 / _speed(case["run_key"]))       # at least 6 real seconds to close
+    if minutes_left(case["run_key"]) <= margin:
+        return False
+    end = db.row("SELECT ends_at FROM runs WHERE run_key=?", (case["run_key"],))["ends_at"] or city_now(case["run_key"])
+    due = [a["ready_at"] for a in open_actions(case) if a["type"] in kinds and a["status"] == "SENT" and a["ready_at"]]
+    return any((datetime.fromisoformat(end) - datetime.fromisoformat(at)).total_seconds() / 60 > margin for at in due)
+
+
 def open_actions(case: dict, kind: str | None = None) -> list[dict]:
     found = db.rows("SELECT * FROM actions WHERE run_key=? AND case_id=? AND status IN ('PLANNED','SENT','RETRY')",
                     (case["run_key"], case["case_id"]))
     return [a for a in found if kind is None or a["type"] == kind]
+
+
+def _under_review(case: dict) -> bool:
+    """A freeze of this case waits to be confirmed under a changed rule: until then a closed case accepts actions again (API.md section 5)."""
+    return bool(db.row("SELECT 1 AS x FROM freezes WHERE run_key=? AND case_id=? AND status='UNDER_REVIEW'", (case["run_key"], case["case_id"])))
+
+
+async def outdated(run_key: str, case_id: str, body: dict) -> str:
+    """Why a request that is still waiting to be sent must not go out as it was written, or "" if it still holds.
+
+    Checked again right before every later attempt (core/outbox.py): a bank can be down for minutes, and in that time its rule
+    can be withdrawn, the money can move on or the freeze can end. The engine then decides again on the facts of that minute.
+    """
+    kind = body.get("type")
+    if kind not in ("REQUEST_FREEZE", "CONFIRM_FREEZE"):
+        return ""
+    held = db.row("SELECT bank, status FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, body.get("freeze_id"))) or {}
+    bank = held.get("bank") or bank_of_account(body.get("account_id") or "") or ""
+    policy = policy_for(bank, city_now(run_key)[:10], run_key)
+    if policy.reading:
+        return RULE_BEING_READ
+    in_use = {o["basis"] for o in (policy.permanent, policy.temporary, policy.confirm) if o}
+    if body.get("basis") not in in_use:
+        return f"{body.get('basis')} is no longer the rule in force at {bank}"
+    if kind == "CONFIRM_FREEZE":
+        return f"freeze {body['freeze_id']} has ended" if held.get("status") in ("LAPSED", "RELEASED") else ""
+    lessons = ((load_case(run_key, case_id) or {}).get("state") or {}).get("accounts", {}).get(body["account_id"], {}).get("lessons", [])
+    if body.get("channel") != channel_at(policy, city_now(run_key)[11:16]) and not any(x.startswith("WRONG_CHANNEL") for x in lessons):
+        return f"{bank}'s desk has changed since it was written, so it needs another channel"
+    if db.row("SELECT 1 AS x FROM freezes WHERE run_key=? AND case_id=? AND account_id=? AND kind='TEMPORARY' AND status IN ('STARTING','ACTIVE')",
+              (run_key, case_id, body["account_id"])):
+        return ""           # a renewal: the money it asks for is held by the very freeze it renews
+    try:
+        info = await city.account(_run_id(run_key), body["account_id"]) or {}
+    except CityError:
+        return ""           # nothing new is known: the bank itself will say if the amount is too high
+    if info.get("balance") is not None:
+        free = info["balance"] - sum(f["amount"] for f in info.get("freezes", []) if f.get("status") in LIVE)
+        if free < body["amount"]:
+            return f"only {max(free, 0):,} Tk is left unfrozen on {body['account_id']}"
+    return ""
+
+
+def _withdraw_unsent(case: dict, why: str, keep: set[str] | None = None) -> None:
+    """Take back freeze requests that certainly never reached a bank (it said it was down), except those on the accounts in `keep`.
+
+    A request whose answer was lost, or that was being sent when the service stopped, may have arrived: it is not taken back
+    but delivered under its key, and what the bank then answers is acted on.
+    """
+    for a in open_actions(case, "REQUEST_FREEZE"):
+        body = db.loads(a["body"], {})
+        if a["status"] != "RETRY" or a["error"] not in NOT_ARRIVED or body.get("account_id") in (keep or set()):
+            continue
+        db.run("UPDATE actions SET status='FAILED', error='WITHDRAWN' WHERE idem=? AND status='RETRY'", (a["idem"],))
+        step(case["run_key"], case["case_id"], "Withdrew a freeze request that had not reached the bank",
+             f"{body.get('amount', 0):,} Tk on {body.get('account_id')}", reasons=[why], banks=case["banks"])
 
 
 def _asked(case: dict, info: str) -> bool:
@@ -88,7 +168,7 @@ def _asked(case: dict, info: str) -> bool:
 
 
 async def ask(case: dict, info: str, why: str, message_id: str | None = None) -> None:
-    if _asked(case, info) or case["status"] != "OPEN":
+    if _asked(case, info) or (case["status"] != "OPEN" and not _under_review(case)):
         return
     body = {"info": info}
     if message_id:
@@ -146,6 +226,7 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
              evidence=[answer.get("evidence_id")], reasons=["Only a one-way token of the code is kept; it is compared with the token of the code that was sent."], banks=case["banks"])
         return
     read = await read_statement(info, answer.get("text", ""), ctx)
+    read["transfer_refs"] = [r for r in read.get("transfer_refs", []) if r in transfer_ids(answer.get("text", ""))]     # never an id the model produced
     s.setdefault("statements", []).append({"id": answer.get("evidence_id"), "info": info, "read": read})
     if read.get("story") and read["story"] != "NOT_STATED":
         s.setdefault("stories", []).append(read["story"])
@@ -153,9 +234,7 @@ async def take_in_answer(case: dict, info: str, answer: dict) -> None:
             s["story"] = read["story"]   # a later answer can add a theft story, but one vague answer does not erase it
     if read.get("source_of_money") and read["source_of_money"] != "NOT_STATED":
         s["source"] = {"kind": read["source_of_money"], "payer": read.get("payer_described", "")}
-    for ref in read.get("transfer_refs", []):
-        if ref not in answer.get("text", ""):
-            continue                                  # an id the model produced but the caller did not write
+    for ref in read["transfer_refs"]:
         if info == "TRANSACTION_ID" and ref not in s.setdefault("claimed_refs", []):
             s["claimed_refs"].append(ref)
         elif info != "TRANSACTION_ID":
@@ -279,6 +358,9 @@ async def _find_seeds(case: dict) -> None:
                  reasons=["The id the caller gave does not exist (yet)."], banks=case["banks"])
             continue
         transfers[ref] = tx
+        if ref in s.get("found_dropped", []):        # dropped for want of a word from the caller, who now names it after all
+            s["found_dropped"].remove(ref)
+            s["found_named"] = s.get("found_named", []) + [ref]
         owns = tx["from_account"] in s.get("caller_accounts", [])
         s["caller_owns"] = s.get("caller_owns", False) or owns
         step(case["run_key"], case["case_id"], f"Looked up transfer {ref}",
@@ -321,8 +403,16 @@ ONE_THEFT = timedelta(hours=1)       # payments from one account this close toge
 
 
 def _unconfirmed(s: dict) -> bool:
-    """True while the reported transfer is one WE found in the caller's records and the caller has not yet borne it out."""
-    return bool(s.get("found_refs")) and not s.get("found_confirmed")
+    return bool(_open_finds(s))
+
+
+def _counted(s: dict, nodes: list[dict] | None = None) -> set[str]:
+    """The transfers that make up the stolen amount: the reported ones, and a find the caller has not borne out only when its money
+    reached an account with two warning signs. With nothing else to go by, all finds count, and the record says they are unconfirmed."""
+    nodes = s.get("map", {}).get("nodes", []) if nodes is None else nodes
+    backed = {r for n in nodes if n.get("verdict") == "SUSPECT" for r in n.get("roots", [])}
+    sure = {r for r in s.get("transfers", {}) if r not in _open_finds(s) or r in backed}
+    return sure or set(s.get("transfers", {}))
 
 
 async def _look_in_own_records(case: dict) -> None:
@@ -354,9 +444,12 @@ async def _look_in_own_records(case: dict) -> None:
                 usual = usual_activity(policy_for(first.bank, now[:10], run_key, set()), first.info.get("type", ""))
                 found.append((tx, assess(first, usual, now)))
     for other_case in db.rows("SELECT case_id, state FROM cases WHERE run_key=? AND kind='THEFT' AND case_id<>?", (run_key, case["case_id"])):
-        if set(db.loads(other_case["state"], {}).get("transfers", {})) & {tx["ref"] for tx, _ in found}:
-            s["covered_by"] = other_case["case_id"]      # the payment already has its case: nothing is done twice
-            return
+        theirs = set(db.loads(other_case["state"], {}).get("transfers", {}))
+        if theirs & {tx["ref"] for tx, _ in found}:      # a payment that already has its case: nothing is done twice for it,
+            found = [(tx, j) for tx, j in found if tx["ref"] not in theirs]
+            if not any(j["verdict"] != "HONEST" for _, j in found):      # and if no other payment is open to doubt, this report is that case's
+                s["covered_by"] = other_case["case_id"]
+                return
     open_to_doubt = [(tx, j) for tx, j in found if j["verdict"] != "HONEST"]
     times = [datetime.fromisoformat(tx["at"]) for tx, _ in open_to_doubt]
     together = bool(times) and max(times) - min(times) <= ONE_THEFT and len({tx["from_account"] for tx, _ in open_to_doubt}) == 1
@@ -385,59 +478,139 @@ async def _look_in_own_records(case: dict) -> None:
     await _settle_found(case)
 
 
+def _sets_that_make(transfers: dict, sure: list[str], open_refs: list[str], amount: int) -> list[list[str]]:
+    """The sets of open finds that, together with the sure payments, make the amount the caller gives. One set settles the matter;
+    none or several do not.
+
+    An exact sum comes first; only without one a sum within 5% counts, because people round ("35 hajar" for 34,850).
+    """
+    base = sum(transfers[r]["amount"] for r in sure)
+    sets = [[r for i, r in enumerate(open_refs) if mask >> i & 1] for mask in range(0 if sure else 1, 1 << min(len(open_refs), 10))]
+    for slack in (0, 0.05):
+        fits = [x for x in sets if abs(amount - base - sum(transfers[r]["amount"] for r in x)) <= slack * amount]
+        if fits:
+            return fits
+    return []
+
+
 async def _settle_found(case: dict) -> None:
-    """Compare a payment we found ourselves with what the caller has told us since, and keep, confirm or drop it."""
+    """Compare every payment we found ourselves with what the caller has told us since, and keep, confirm or drop each one on its own.
+
+    Borne out by: its id in the caller's words or on a paper that agrees with the bank records; the amount or the number of
+    payments the caller gives; the same receiver as a payment that is borne out; or, when it is the only find, the caller's own
+    statement of a theft. "Later" is not an answer, a paper that contradicts the records proves nothing, and a story alone
+    never chooses between two payments.
+    """
     s, run_key = case["state"], case["run_key"]
     if not _unconfirmed(s):
         return
-    transfers, found, amount = s["transfers"], s["found_refs"], s.get("claimed_amount") or 0
-    told = set(s.get("claimed_refs", [])) | {r for x in s.get("statements", []) + s.get("files", []) for r in (x.get("read") or {}).get("transfer_refs", [])}
-    total = sum(transfers[r]["amount"] for r in found)
-    close_enough = bool(amount) and abs(amount - total) <= 0.05 * total      # people round: "35 hajar" for 34,850
-    if amount and not close_enough and not told & set(transfers) and s.get("found_amount") != amount:
+    transfers, amount, count, asked = s["transfers"], s.get("claimed_amount") or 0, s.get("claimed_count") or 0, s.get("asked", {})
+    papers = [f["read"] for f in s.get("files", []) if judge_file(f.get("read") or {}, s)[0] == "VERIFIED"]
+    told = set(s.get("claimed_refs", [])) | {r for read in papers + [x.get("read") or {} for x in s.get("statements", [])] for r in read.get("transfer_refs", [])}
+    open_refs = sorted(_open_finds(s), key=lambda r: transfers[r]["at"])
+    if amount and not told & set(transfers) and not _sets_that_make(transfers, [], open_refs, amount) and s.get("found_amount") != amount:
         s["found_amount"] = amount       # the caller gives another amount: does exactly one other payment of theirs fit it?
         since = (datetime.fromisoformat(city_now(run_key)) - LOOK_BACK).isoformat(timespec="seconds")
         fits = [t["ref"] for a in s.get("caller_accounts", []) for t in await city.account_transfers(_run_id(run_key), a, since)
-                if t["dir"] == "OUT" and t["amount"] == amount]
+                if t["dir"] == "OUT" and t["amount"] == amount and t["ref"] not in transfers]
         tx = await city.transfer(_run_id(run_key), fits[0]) if len(fits) == 1 else None
         if tx:
             transfers[tx["ref"]] = tx
             s.setdefault("claimed_refs", []).append(tx["ref"])
             told.add(tx["ref"])
-    named = [transfers[r] for r in s.get("claimed_refs", []) if r in transfers]
-    asked = s.get("asked", {})
-    why = ""
-    if named and not told & set(found):
-        # they mean another payment: ours stays only if it left the same account within the hour of it
-        dropped = [r for r in found if not any(transfers[r]["from_account"] == t["from_account"] and abs(
-            datetime.fromisoformat(transfers[r]["at"]) - datetime.fromisoformat(t["at"])) <= ONE_THEFT for t in named)]
-        for ref in dropped:
-            transfers.pop(ref)
-        s["found_dropped"] = s.get("found_dropped", []) + dropped
-        why = "The caller named another payment" + (f"; {', '.join(dropped)} is no longer part of this case, and a freeze made for it is lifted." if dropped
-                                                     else " from the same account within the hour, so both are followed.")
-    elif told & set(found):
-        why = "The caller named the same payment."
-    elif close_enough:
-        why = f"The amount the caller gives, {amount:,} Tk, " + ("is exactly what we found." if amount == total else f"fits the {total:,} Tk we found.")
-    elif (not amount and all(asked.get(k) in ("NONE", "LATER", "AVAILABLE") for k in ("TRANSACTION_ID", "AMOUNT_AND_TIME"))
-          and any(x.get("info") == "HOW_IT_HAPPENED" and (x.get("read") or {}).get("story") in THEFT_STORY for x in s.get("statements", []))):
-        why = "The caller has no id or amount, but describes a theft in their own words, and no other payment in their records fits."
-    if why:
-        s["found_confirmed"] = why
-        step(run_key, case["case_id"], "Checked the payment we found against the caller's answer", "settled", reasons=[why],
-             evidence=list(transfers), banks=case["banks"])
+    borne, dropped, why = [], [], []
+    named = [r for r in open_refs if r in told]
+    if named:
+        borne += named
+        why.append("The caller named the same payment." if len(open_refs) == 1 else f"The caller named {', '.join(named)}.")
+    sure = [r for r in transfers if r not in open_refs or r in borne]       # reported by the caller, or borne out just now or earlier
+    rest = [r for r in open_refs if r not in borne]
+    others = [transfers[r] for r in sure if r not in s["found_refs"]]
+    if others and not named and not s.get("found_named"):       # they mean another payment: ours stays open only if it left the same account within the hour of it
+        far = [r for r in rest if not any(transfers[r]["from_account"] == t["from_account"] and abs(
+            datetime.fromisoformat(transfers[r]["at"]) - datetime.fromisoformat(t["at"])) <= ONE_THEFT for t in others)]
+        if far:
+            dropped += far
+            why.append(f"The caller named another payment; {', '.join(far)} is no longer part of this case, and a freeze made for it is lifted.")
+            rest = [r for r in rest if r not in far]
+    if rest:
+        fits = _sets_that_make(transfers, sure, rest, amount) if amount else []
+        fitting = fits[0] if len(fits) == 1 else None
+        everything = sum(transfers[r]["amount"] for r in sure + rest)
+        beside = []
+        if sure and not fits and amount > everything:       # do payments we had not taken for suspicious complete the sum exactly?
+            own = [transfers[r] for r in sure if transfers[r]["from_account"] in s.get("caller_accounts", [])]
+            beside = _smallest_sum(await _payments_beside(_run_id(run_key), own, set(sure)), amount - sum(transfers[r]["amount"] for r in sure))
+        if len(beside) == 1:
+            fitting = [r for r in rest if r in {t["ref"] for t in beside[0]}]       # the ones outside our finds are added by _find_sibling_transfers
+        elif sure and not fits and not beside and (amount > everything or not amount) and (count > len(sure) + len(rest) or amount and not count):
+            # more is gone than all of these together: none of them can be left out, and the rest is looked for (_find_sibling_transfers)
+            borne, why, rest = borne + rest, why + [f"The caller reports more than all payments found together ({everything:,} Tk), so each of them is part of it."], []
+        elif fitting is None and not amount and count:
+            fitting = rest if count == len(sure) + len(rest) else [] if sure and count == len(sure) else None
+        if fitting is not None:
+            left_out = [r for r in rest if r not in fitting]
+            total = sum(transfers[r]["amount"] for r in sure + fitting) + sum(t["amount"] for t in (beside[0] if len(beside) == 1 else []) if t["ref"] not in rest)
+            what = (f"The amount the caller gives, {amount:,} Tk, " + ("is exactly" if amount == total else f"fits the {total:,} Tk of") + " "
+                    if amount else f"The caller speaks of {count} payment(s): ")
+            outside = [t["ref"] for t in (beside[0] if len(beside) == 1 else []) if t["ref"] not in rest]
+            why.append(what + (", ".join(sure + fitting + outside)) + (f"; {', '.join(left_out)} is not reported as stolen, so it is not followed, and a freeze made for it is lifted." if left_out else "."))
+            borne, dropped, rest = borne + fitting, dropped + left_out, []
+    receivers = {transfers[r]["to_account"] for r in sure}
+    same = [r for r in rest if transfers[r]["to_account"] in receivers]
+    if same:
+        borne += same
+        rest = [r for r in rest if r not in same]
+        why.append(f"{', '.join(same)} went to the same account as a payment the caller reported, one they had never paid before.")
+    statement = any(x.get("info") == "HOW_IT_HAPPENED" and (x.get("read") or {}).get("story") in THEFT_STORY for x in s.get("statements", []))
+    if (len(rest) == 1 and not sure and not dropped and not amount and statement
+            and all(asked.get(k) in ("NONE", "LATER", "AVAILABLE") for k in ("TRANSACTION_ID", "AMOUNT_AND_TIME"))):
+        borne, rest = borne + rest, []
+        why.append("The caller has no id or amount at hand, but describes a theft in their own words, and this is the only payment in their records that fits.")
+    if not borne and not dropped:
+        return
+    for ref in dropped:
+        transfers.pop(ref)
+    s["found_named"], s["found_dropped"] = s.get("found_named", []) + borne, s.get("found_dropped", []) + dropped
+    if rest:
+        why.append(f"{', '.join(rest)} stays open: the caller has not said it is stolen. It is watched, and frozen only if its receiver shows two warning signs.")
+    else:
+        s["found_confirmed"] = why[0]
+    step(run_key, case["case_id"], "Checked the payments we found against the caller's answer",
+         ", ".join([f"{r}: reported" for r in borne] + [f"{r}: not part of it" for r in dropped] + [f"{r}: open" for r in rest]),
+         reasons=why, evidence=borne, unsure=[f"whether {r} belongs to the theft" for r in rest], banks=case["banks"])
 
 
 async def _lift_strays(case: dict, holdings: dict[str, Holding]) -> bool:
-    """After the caller named another payment: ask the banks to lift freezes made for the one we had found. True while one is open."""
+    """After the caller told us that a payment we had found is not stolen: have the freezes made for it lifted. True while one is open.
+
+    On an account that also holds reported money, only freezes beyond the reported money are lifted.
+    """
     s = case["state"]
-    if not s.get("found_dropped"):
+    if not s.get("found_dropped") and not s.get("strays"):
         return False
-    live = db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (case["run_key"], case["case_id"]))
-    strays = [f for f in live if f["account_id"] not in holdings]
-    s["strays"] = sorted({*s.get("strays", []), *(f["freeze_id"] for f in strays)})
-    return bool(strays) and await _undo_freezes(case, strays, "The customer named another payment as the theft; this one is not reported as stolen.") is None
+    _withdraw_unsent(case, "The payment it was written for is not reported as stolen, so the request is not sent.", keep=set(holdings))
+    live = db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW') ORDER BY amount", (case["run_key"], case["case_id"]))
+    lifting = {fid for fid, u in s.get("undo", {}).items() if u["status"] == "PENDING"}        # a bank is at it already
+    wanted = {f["freeze_id"] for f in live if f["account_id"] not in holdings}
+    for account, h in holdings.items():
+        mine = [f for f in live if f["account_id"] == account and f["freeze_id"] not in lifting]
+        excess = sum(f["amount"] for f in mine) - h.received
+        for f in mine:
+            if 0 < f["amount"] <= excess:
+                wanted.add(f["freeze_id"])
+                excess -= f["amount"]
+    for a in open_actions(case, "RELEASE_FREEZE"):      # a lift no bank has taken yet, for a freeze that is justified again: not sent
+        freeze_id = db.loads(a["body"], {}).get("freeze_id")
+        if a["status"] == "RETRY" and a["error"] in NOT_ARRIVED and freeze_id in s.get("undo", {}) and freeze_id not in wanted:
+            db.run("UPDATE actions SET status='FAILED', error='WITHDRAWN' WHERE idem=? AND status='RETRY'", (a["idem"],))
+            u = s["undo"][freeze_id]
+            u.update(status="NEW", taken_back=u.get("taken_back", 0) + 1)        # a new key, should it have to be lifted after all
+            step(case["run_key"], case["case_id"], f"Took back the request to lift freeze {freeze_id}", "it had not reached the bank",
+                 reasons=["The caller now names the payment behind it as stolen, so the freeze stays."], banks=case["banks"])
+    strays = [f for f in live if f["freeze_id"] in wanted | lifting]
+    s["strays"] = sorted(f["freeze_id"] for f in strays)        # worked out anew each time: a payment the caller names later counts again
+    return bool(strays) and await _undo_freezes(case, strays, "The customer's answer shows that this payment is not reported as stolen.") is None
 
 
 async def _weigh_leads(case: dict) -> None:
@@ -468,6 +641,12 @@ async def _weigh_leads(case: dict) -> None:
                 lead["status"] = "ACCEPTED"
                 transfers[tx["ref"]] = tx
                 s["caller_owns"] = s.get("caller_owns", False) or own
+                papers = [judge_file(f["read"], s)[0] for f in s.get("files", []) if lead["ref"] in (f.get("read") or {}).get("transfer_refs", [])]
+                if lead["source"].startswith("the file") and papers and "VERIFIED" not in papers:
+                    s.setdefault("found_named", list(s.get("found_refs", [])) if s.get("found_confirmed") else [])
+                    s["found_dropped"] = [r for r in s.get("found_dropped", []) if r != tx["ref"]]
+                    s["found_named"] = [r for r in s["found_named"] if r != tx["ref"]]
+                    s["found_refs"] = [r for r in s.get("found_refs", []) if r != tx["ref"]] + [tx["ref"]]      # the paper's figures contradict the bank: the caller must bear the payment out
                 why = ("it left the caller's own account" + (" within the hour of the reported transfer" if len(transfers) > 1 else " in the last two days")
                        if own else "its amount is exactly what the caller reported, and they named no other transfer")
             else:
@@ -479,6 +658,28 @@ async def _weigh_leads(case: dict) -> None:
              reasons=[f"Decision: {why}.", "A transfer id in a file or a remark shows that a payment exists, not that it belongs to this theft."],
              evidence=[lead["ref"]] if lead["status"] == "ACCEPTED" else [], banks=case["banks"],
              unsure=[] if lead["status"] != "NOT_PART" else ["why the caller's file names a transfer that is not theirs"])
+
+
+async def _payments_beside(run_id: str, owned: list[dict], skip: set[str]) -> list[dict]:
+    """Other payments of 1,000 Tk or more that left the same accounts within half an hour, to receivers never paid before."""
+    found: list[dict] = []
+    for account in {t["from_account"] for t in owned}:
+        history = list(reversed(await city.account_transfers(run_id, account)))
+        anchor = min(datetime.fromisoformat(t["at"]) for t in owned if t["from_account"] == account)
+        known = {t.get("other") for t in history if datetime.fromisoformat(t["at"]) < anchor - timedelta(minutes=30)}
+        for t in history:
+            near = abs((datetime.fromisoformat(t["at"]) - anchor).total_seconds()) <= 30 * 60
+            if t["dir"] == "OUT" and near and t["ref"] not in skip and t.get("other") not in known and t["amount"] >= 1000:
+                found.append(t)
+    return found
+
+
+def _smallest_sum(candidates: list[dict], gap: int) -> list[list[dict]]:
+    """The smallest sets of payments that make `gap` exactly; more than one means the match is not unique."""
+    n = min(len(candidates), 12)
+    fits = [picked for picked in ([candidates[i] for i in range(n) if mask >> i & 1] for mask in range(1, 1 << n)) if sum(t["amount"] for t in picked) == gap]
+    smallest = min((len(f) for f in fits), default=0)
+    return [f for f in fits if len(f) == smallest]
 
 
 async def _find_sibling_transfers(case: dict) -> None:
@@ -494,25 +695,10 @@ async def _find_sibling_transfers(case: dict) -> None:
     if not owned or s.get("siblings") == "done":
         return
     named_total, claimed, count = sum(t["amount"] for t in transfers.values()), s.get("claimed_amount") or 0, s.get("claimed_count") or 0
-    candidates: list[dict] = []
-    for account in {t["from_account"] for t in owned}:
-        history = list(reversed(await city.account_transfers(run_id, account)))
-        anchor = min(datetime.fromisoformat(t["at"]) for t in owned if t["from_account"] == account)
-        known = {t.get("other") for t in history if datetime.fromisoformat(t["at"]) < anchor - timedelta(minutes=30)}
-        for t in history:
-            near = abs((datetime.fromisoformat(t["at"]) - anchor).total_seconds()) <= 30 * 60
-            if t["dir"] == "OUT" and near and t["ref"] not in transfers and t.get("other") not in known and t["amount"] >= 1000:
-                candidates.append(t)
+    candidates = await _payments_beside(run_id, owned, set(transfers))
     chosen: list[dict] = []
-    fits: list[list[dict]] = []
     if candidates and claimed > named_total:
-        gap, n = claimed - named_total, len(candidates)
-        for mask in range(1, 1 << min(n, 12)):      # the smallest set of nearby transfers that makes the caller's total exact
-            picked = [candidates[i] for i in range(min(n, 12)) if mask >> i & 1]
-            if sum(t["amount"] for t in picked) == gap:
-                fits.append(picked)
-        smallest = min((len(f) for f in fits), default=0)
-        best = [f for f in fits if len(f) == smallest]
+        best = _smallest_sum(candidates, claimed - named_total)
         if len(best) == 1:
             chosen = best[0]
         elif best and s.get("siblings") != "ambiguous":
@@ -567,7 +753,7 @@ async def _undo_freezes(case: dict, ours: list[dict],
             stuck.append(f)      # nothing new to show the bank
             continue
         body = {"freeze_id": f["freeze_id"], "reason": reason, "evidence": evidence}
-        key = f"undo:{f['freeze_id']}:{u['tries']}"
+        key = f"undo:{f['freeze_id']}:{u['tries']}" + (f".{u['taken_back']}" if u.get("taken_back") else "")
         if await issue(case, "RELEASE_FREEZE", body, key, "lift our own freeze", [f["bank"]]):
             u.update(status="PENDING", tries=u["tries"] + 1, sent=evidence)
         else:
@@ -598,14 +784,33 @@ def _same_theft_elsewhere(case: dict) -> dict | None:
     return None
 
 
+def _case_that_covers(case: dict) -> dict | None:
+    """Another case that already follows every transfer of this one: the larger of the two carries on, or the older one when they are equal.
+
+    It happens when two people write about one theft and the first message named no transfer: nothing tied the second message to its case yet.
+    """
+    mine, number = set(case["state"].get("transfers", {})), lambda cid: int(re.sub(r"\D", "", cid) or 0)
+    if not mine or _requests_of(case):
+        return None         # already acting: then the amounts are kept apart instead (_asked_by_others)
+    for other in db.rows("SELECT case_id, state, status, outcome FROM cases WHERE run_key=? AND kind='THEFT' AND case_id<>?", (case["run_key"], case["case_id"])):
+        theirs = set(db.loads(other["state"], {}).get("transfers", {}))
+        if mine <= theirs and other["outcome"] not in ("REJECTED", "DUPLICATE", "UNFINISHED") and (mine < theirs or number(other["case_id"]) < number(case["case_id"])):
+            return other
+    return None
+
+
+def _requests_of(case: dict) -> bool:
+    return bool(db.row("SELECT 1 AS x FROM actions WHERE run_key=? AND case_id=? AND type='REQUEST_FREEZE' AND COALESCE(error,'')<>'WITHDRAWN'", (case["run_key"], case["case_id"])))
+
+
 def _case_row(run_key: str, case_id: str) -> dict | None:
     return db.row("SELECT case_id, state FROM cases WHERE run_key=? AND case_id=?", (run_key, case_id))
 
 
 def _covered(case: dict, account: str) -> int:
     """Money already frozen or being frozen on an account by this case."""
-    live = db.rows("SELECT amount FROM freezes WHERE run_key=? AND case_id=? AND account_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')",
-                   (case["run_key"], case["case_id"], account))
+    live = [f for f in db.rows("SELECT freeze_id, amount FROM freezes WHERE run_key=? AND case_id=? AND account_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')",
+                               (case["run_key"], case["case_id"], account)) if f["freeze_id"] not in case["state"].get("strays", [])]     # one that is being lifted covers nothing
     pending = [db.loads(a["body"], {}) for a in open_actions(case, "REQUEST_FREEZE")]
     return sum(f["amount"] for f in live) + sum(b.get("amount", 0) for b in pending if b.get("account_id") == account)
 
@@ -651,9 +856,38 @@ def _similar_correction(bank: str, pattern: str, signs: list[str], run_key: str,
     return nearest      # the newest correction of the same kind about a different situation: it is named in the record, not applied
 
 
-def _requests_sent(case: dict, account: str) -> int:
-    found = db.rows("SELECT body FROM actions WHERE run_key=? AND case_id=? AND type='REQUEST_FREEZE'", (case["run_key"], case["case_id"]))
-    return sum(1 for a in found if db.loads(a["body"], {}).get("account_id") == account)
+DESK_CHANGE = 30     # city seconds before a bank's desk changes in which no request is sent: 4.5 real seconds at evaluation speed
+
+
+def _requests_sent(case: dict, account: str) -> tuple[int, int, int]:
+    """Freeze requests written for an account: (all of them, which numbers the next key; those with a bank or behind a freeze in place; those refused).
+
+    A bank that takes one request per account and case counts only a freeze that is in place. Tried on the Test Runner: after a refusal for
+    INSUFFICIENT_BALANCE it accepted the right amount, after a release it accepted a new request, and beside a freeze it said DUPLICATE_REQUEST.
+    """
+    found = [a for a in db.rows("SELECT body, status, error, result FROM actions WHERE run_key=? AND case_id=? AND type='REQUEST_FREEZE'", (case["run_key"], case["case_id"]))
+             if db.loads(a["body"], {}).get("account_id") == account]
+    refused = sum(1 for a in found if (db.loads(a["result"], {}) or {}).get("status") == "REJECTED")
+    over = {f["freeze_id"] for f in db.rows("SELECT freeze_id FROM freezes WHERE run_key=? AND account_id=? AND status IN ('RELEASED','LAPSED')", (case["run_key"], account))}
+    gone = sum(1 for a in found if a["error"] == "WITHDRAWN" or (db.loads(a["result"], {}) or {}).get("freeze_id") in over)
+    return len(found), len(found) - refused - gone, refused
+
+
+def _asked_by_others(case: dict, h: Holding) -> tuple[int, int]:
+    """(what other cases already hold, or have asked for, of the very transfers that brought stolen money here; every amount banks are being asked for on this account)."""
+    run_key, case_id, held = case["run_key"], case["case_id"], 0
+    for f in db.rows("SELECT freeze_id, amount, evidence FROM freezes WHERE run_key=? AND account_id=? AND case_id<>? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')",
+                     (run_key, h.account_id, case_id)):
+        if set(db.loads(f["evidence"], [])) & set(h.inflows):
+            held += f["amount"]
+    asked = 0
+    for a in db.rows("SELECT case_id, body FROM actions WHERE run_key=? AND type='REQUEST_FREEZE' AND status IN ('PLANNED','SENT','RETRY')", (run_key,)):
+        body = db.loads(a["body"], {})
+        if body.get("account_id") == h.account_id:
+            asked += body.get("amount", 0)
+            if a["case_id"] != case_id and set(body.get("evidence", [])) & set(h.inflows):
+                held += body.get("amount", 0)
+    return held, asked
 
 
 async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) -> dict:
@@ -674,19 +908,26 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
         judged["verdict"] = "SUSPECT"   # one sign proves nothing (City Notice 3); two are needed, three to outweigh an honest history
     story = s.get("story", "NOT_STATED")
     frozen_here = _covered(case, h.account_id)
-    want = max(h.resting - frozen_here, 0)
+    elsewhere, being_asked = _asked_by_others(case, h)      # the same stolen money is never frozen twice, whichever case asks for it
+    want = max(h.resting - frozen_here - elsewhere, 0)
     if h.available is not None:
-        want = min(want, h.available)
-    room = max(s["stolen"] - sum(_covered(case, a) for a in s["accounts"]), 0)
+        want = min(want, max(h.available - being_asked, 0))     # a request on its way to the bank will take its part of what is free now
+    room = max(sum(t["amount"] for t in s["transfers"].values()) - sum(_covered(case, a) for a in s.get("followed") or s["accounts"]), 0)
     want = min(want, room)
 
-    if judged["verdict"] == "HONEST":
+    given_back = [f["freeze_id"] for f in db.rows("SELECT freeze_id FROM freezes WHERE run_key=? AND case_id=? AND account_id=? AND status='RELEASED'",
+                                                  (run_key, case_id, h.account_id)) if s.get("undo", {}).get(f["freeze_id"], {}).get("status") != "LIFTED"]
+    if given_back:      # lifted because its owner asked and the records bore them out: this case must not freeze the same money again
+        judged["verdict"] = "HONEST"
+        decision, why = "NO_FREEZE", [f"Freeze {given_back[0]} on this account was lifted after its owner's explanation matched the records.",
+                                      "The same money is not frozen a second time (City Notice 3, section 4: lift a wrong freeze quickly)."] + judged["honest"]
+    elif judged["verdict"] == "HONEST":
         decision, why = "NO_FREEZE", (["The account looks like an honest receiver, and an honest receiver's money is not frozen (City Notice 3)."]
                                       + judged["honest"] + [f"Against it, and outweighed: {x}" for x in judged["suspicious"]])
     elif judged["verdict"] == "SUSPECT":
         decision, why = "FREEZE", judged["suspicious"]
-    elif h.hop == 1 and _unconfirmed(s):
-        decision, why = "WATCH", ["We found this payment in the caller's own records; the caller has not named it yet, and the account shows fewer than two warning signs.",
+    elif h.roots and h.roots <= _open_finds(s) and h.hop == 1:
+        decision, why = "WATCH", ["We found this payment in the caller's own records; the caller has not said it is stolen, and the account shows fewer than two warning signs.",
                                   "It is watched from now on and the caller is asked: it is frozen as soon as they bear it out or a second sign appears."] + judged["suspicious"]
     elif h.hop == 1 and story in THEFT_STORY:
         # the first account: the transfer is real, the story is one of theft, and the receiver does not look honest
@@ -776,22 +1017,34 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
     approval = s.get("approvals", {}).get(h.account_id)
     if approval and approval.get("amount", 0) >= want:
         have.add(APPROVAL)
+    change = seconds_to_desk_change(policy, city_now(run_key)[11:19])
+    if change is not None and change <= DESK_CHANGE:      # it would arrive on the other side of the hour: wait these few seconds and send it right
+        await asyncio.sleep((change + 5) / 60 * _speed(run_key))
     now = city_now(run_key)   # read the clock again: the channel depends on the minute the request is sent
     plan = plan_freeze(policy, want, have, now[11:16], set(memo["lessons"]))
+    memo["rule"] = (plan.basis if not policy.reading else "") or memo.get("rule")
     own_limit = (policy.permanent or {}).get("approval_above", -1)
     if APPROVAL in plan.missing and memo.get("approval_refused") and own_limit > 0:
         want = min(want, own_limit)   # the approval was refused: freeze what the desk may freeze on its own authority
         plan = plan_freeze(policy, want, have, now[11:16], set(memo["lessons"]))
+    if policy.reading:      # seconds, normally: the account is watched meanwhile, and every case at this bank is looked at again once it is read
+        if said + ":reading" != memo["said"]:
+            memo["said"] = said + ":reading"
+            step(run_key, case_id, f"Freeze at {h.bank} waits for the bank's new rule", "not sent yet",
+                 reasons=[f"{h.bank} has just replaced its rule; {policy.reading} is being read. The withdrawn rule is not used any more, and an older "
+                          "document is not put in its place, because the new one may ask for something else."] + why,
+                 basis=policy.reading, unsure=unsure, banks=[h.bank])
+        return memo
     if not plan.basis:
         if fresh:
             memo["said"] = said
             step(run_key, case_id, f"No rule allows a freeze at {h.bank}", plan.why, reasons=why, unsure=unsure, banks=[h.bank])
         return memo
-    sent_before = _requests_sent(case, h.account_id)
-    if (plan.single_request or "DUPLICATE_REQUEST" in memo["lessons"]) and sent_before:
-        return memo  # this bank takes one request per account per case: nothing more to send
-    if sent_before >= 4:
-        return memo
+    sent_before, at_bank, refused = _requests_sent(case, h.account_id)
+    if (plan.single_request or "DUPLICATE_REQUEST" in memo["lessons"]) and at_bank:
+        return memo  # this bank takes one freeze per account and case: nothing more to send
+    if refused >= 5:
+        return memo  # five refusals: another request would only repeat them
     if not plan.ready:
         if STATEMENT in plan.missing:
             await ask(case, "HOW_IT_HAPPENED", f"{plan.doc_id} needs the caller's statement for a freeze at {h.bank}.")
@@ -858,6 +1111,8 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
             continue
         memo = s.setdefault("accounts", {}).setdefault(f["account_id"], {"lessons": [], "barred": [], "said": ""})
         policy = policy_for(f["bank"], now[:10], run_key, set(memo["barred"]))
+        if policy.reading:
+            continue            # the new rule is being read: nothing is confirmed or renewed under the withdrawn one
         evidence = list(dict.fromkeys(db.loads(f["evidence"], []) + _statements(case)))
         rule = policy.confirm if f["status"] != "UNDER_REVIEW" and policy.confirm else None
         if rule:
@@ -865,13 +1120,19 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
         else:
             have = {TRACE, ACCOUNT_CHECK} | ({STATEMENT} if _statements(case) else set()) | ({POLICE_REPORT} if _police_report(case, f["account_id"]) else set())
             approval = s.get("approvals", {}).get(f["account_id"])
-            if approval:
+            if approval and approval.get("amount", 0) >= f["amount"]:       # an approval for less does not cover this freeze
                 have.add(APPROVAL)
                 evidence.append(approval["id"])
             plan = plan_freeze(policy, f["amount"], have, now[11:16], set())
             if not plan.basis:
                 continue
+            if ACCOUNT_CHECK in plan.needs:
+                evidence.append(f["account_id"])
+            if APPROVAL in plan.missing:
+                await _ask_approval(case, f, plan.doc_id, evidence, memo)
+                continue
             basis, needs_report = plan.basis, POLICE_REPORT in plan.needs
+            memo["rule"] = basis
             if STATEMENT in plan.missing:
                 await ask(case, "HOW_IT_HAPPENED", f"{plan.doc_id} needs the caller's statement to confirm the freeze.")
                 continue
@@ -888,7 +1149,7 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
                 age = (datetime.fromisoformat(now) - datetime.fromisoformat(f["updated"])).total_seconds() / 60
                 lasts = temp.get("temporary_minutes") or 30
                 if age >= min(8, max(lasts - 20, 4)):   # a renewal itself takes about 6 city minutes
-                    n = _requests_sent(case, f["account_id"])
+                    n = _requests_sent(case, f["account_id"])[0]
                     body = {"account_id": f["account_id"], "amount": f["amount"], "basis": temp["basis"], "evidence": evidence}
                     if await issue(case, "REQUEST_FREEZE", body, f"freeze:{f['account_id']}:{n}", "renew temporary freeze", [f["bank"]]):
                         db.run("UPDATE freezes SET updated=? WHERE run_key=? AND freeze_id=?", (now, run_key, f["freeze_id"]))
@@ -908,6 +1169,26 @@ async def _mind_freezes(case: dict, now: str, closing: bool) -> None:
                  reasons=["The rule behind it changed; it is confirmed again under the rule now in force." if f["status"] == "UNDER_REVIEW"
                           else "A temporary freeze ends by itself; its proof is now complete."],
                  basis=basis, evidence=body["evidence"], banks=[f["bank"]])
+
+
+async def _ask_approval(case: dict, f: dict, doc_id: str, evidence: list[str], memo: dict) -> None:
+    """A freeze above the desk's limit needs the bank's approval before it can be confirmed under the rule now in force."""
+    run_key, case_id = case["run_key"], case["case_id"]
+    if memo.get("approval_refused"):
+        if not memo.get("told_no_approval"):
+            memo["told_no_approval"] = True
+            case["urgent"] = 1
+            step(run_key, case_id, f"Freeze {f['freeze_id']} cannot be confirmed", f"{f['bank']} refused the approval: {memo['approval_refused']}",
+                 reasons=[f"{doc_id} needs an approval for {f['amount']:,} Tk, and without it a confirmation would be rejected."],
+                 unsure=["whether the bank keeps this freeze after its review"], basis=doc_id, banks=[f["bank"]])
+        return
+    asked = {"account_id": f["account_id"], "amount": f["amount"], "evidence": list(dict.fromkeys(evidence))}
+    if await issue(case, "ESCALATE", asked, f"escalate:{f['account_id']}:{f['amount']}", "approval for a freeze under review", [f["bank"]]):
+        if memo.get("approval_asked") != f["amount"]:
+            memo["approval_asked"] = f["amount"]
+            step(run_key, case_id, f"Asked {f['bank']} to approve a freeze of {f['amount']:,} Tk on {f['account_id']}", "waiting (8 city minutes)",
+                 reasons=[f"Freeze {f['freeze_id']} is under review since the rule changed.", f"{doc_id} needs an approval above its limit, so the freeze is not confirmed before the bank has given one."],
+                 evidence=asked["evidence"], basis=doc_id, banks=[f["bank"]])
 
 
 def _snapshot(case: dict, holdings: dict[str, Holding]) -> None:
@@ -954,6 +1235,24 @@ def _snapshot(case: dict, holdings: dict[str, Holding]) -> None:
                     save_case(other)
     case["banks"] = sorted(set(case["banks"]) | {n["bank"] for n in nodes if n["bank"] in ("BCB", "DOEL", "NEON", "OHB", "SKY")}
                            | {tx["from_bank"] for tx in s["transfers"].values() if tx["from_bank"] != "CASH"})
+
+
+def _where_it_is(case: dict, m: dict) -> list[str]:
+    """The figures of a closing record, one sentence each, from the money breakdown. Payments the caller never called stolen are named apart."""
+    s, opened = case["state"], sorted(_open_finds(case["state"]))
+    said = "Found in the caller's records, never confirmed by the caller" if opened and not set(s["transfers"]) - set(opened) else "Reported"
+    why = [f"{said}: {m['reported']:,} Tk. Frozen for good: {m['frozen']:,} Tk. Taken out as cash: {m['cash']:,} Tk."]
+    for key, text in (("honest", "reached honest receivers and was not frozen"), ("temporary", "is only temporarily held and does not count as saved"),
+                      ("starting", "is in a freeze the bank accepted but that is not yet holding"), ("under_review", "is in a freeze under review after a rule change"),
+                      ("watched", "was traced to an account but is not held there (watched only, or the bank found less than was traced)"), ("unknown", "moved on where it could not be followed")):
+        if m[key]:
+            why.append(f"{m[key]:,} Tk {text}.")
+    beside = [r for r in s.get("not_counted", []) if r in s["transfers"]]
+    if beside:
+        named = ", ".join("{} ({:,} Tk)".format(r, s["transfers"][r]["amount"]) for r in beside)
+        why.append(f"Not counted: {named}, found beside the reported payment. The caller never said it is stolen and its receiver shows "
+                   "fewer than two warning signs, so it was watched and not frozen.")
+    return why
 
 
 def _totals(case: dict) -> tuple[int, int, int]:
@@ -1004,12 +1303,7 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
     no_theft = bool(told) and told <= set(NOT_THEFT) and (not suspects or len(s.get("stories", [])) >= 2)
     ours = db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (run_key, case_id))
     if no_theft:
-        # a request that certainly never reached a bank (not sent yet, or the bank said it was down) is withdrawn: it is no longer justified
-        for a in open_actions(case, "REQUEST_FREEZE"):
-            if a["status"] == "PLANNED" or (a["status"] == "RETRY" and a["error"] == "BANK_UNAVAILABLE"):
-                db.run("UPDATE actions SET status='FAILED', error='WITHDRAWN' WHERE idem=? AND status IN ('PLANNED','RETRY')", (a["idem"],))
-                step(run_key, case_id, "Withdrew a freeze request that had not reached the bank", f"{db.loads(a['body'], {}).get('amount', 0):,} Tk",
-                     reasons=["The caller's own statements now describe a dispute or a mistake, so the request is no longer justified and is not sent."], banks=case["banks"])
+        _withdraw_unsent(case, "The caller's own statements now describe a dispute or a mistake, so the request is no longer justified and is not sent.")
     asked_freezes = open_actions(case, "REQUEST_FREEZE")
     if no_theft and asked_freezes and not force_close:
         if not s.get("undo_waiting"):
@@ -1069,20 +1363,22 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         save_case(case)
         return
 
+    covering = _case_that_covers(case)
+    if covering:
+        await close(case, "DUPLICATE", [f"Case {covering['case_id']} already follows {', '.join(s['transfers'])}: two people reported the same theft.",
+                                        "Nothing is done twice for the same money; that case carries the investigation."], evidence=list(s["transfers"]))
+        return
+    if last_call and _answer_in_time(case, "REQUEST_FREEZE", "CONFIRM_FREEZE"):
+        save_case(case)      # looked at again every few seconds, and closed with the true outcome
+        return
     if last_call and s.get("map") and s.get("stolen"):
         # seconds before the run ends: close now from the record we hold. Another trace could outlast the run.
         m = explain.money_breakdown(case)
         outcome = "RECOVERED" if m["frozen"] >= m["reported"] > 0 else "PARTIAL" if m["frozen"] > 0 else "LOST"
-        why = [f"Reported: {m['reported']:,} Tk. Frozen for good: {m['frozen']:,} Tk. Taken out as cash: {m['cash']:,} Tk."]
-        for key, text in (("honest", "reached honest receivers and was not frozen"), ("temporary", "is only temporarily held and does not count as saved"),
-                          ("starting", "is in a freeze the bank accepted but that is not yet holding"), ("under_review", "is in a freeze under review after a rule change"),
-                          ("watched", "was traced to an account but is not held there (watched only, or the bank found less than was traced)"), ("unknown", "moved on where it could not be followed")):
-            if m[key]:
-                why.append(f"{m[key]:,} Tk {text}.")
+        why = _where_it_is(case, m)
         await close(case, outcome, why + ["Closed at the end of the run from the record as it stood."])
         return
     seeds = list(s["transfers"].values())
-    s["stolen"] = sum(t["amount"] for t in seeds)
     for f in s.get("files", []):   # judged again whenever the reported transfers change (or were not known yet)
         status, why_file = judge_file(f.get("read", {}), s)
         f["covers"] = [r for r in f.get("read", {}).get("transfer_refs", []) if r in s["transfers"]] if status == "VERIFIED" else []
@@ -1090,7 +1386,7 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
             f["status"], f["matches"] = status, status == "VERIFIED"
             step(run_key, case_id, f"Checked the file {f.get('name', f['id'])} against the bank records", f["status"].replace("_", " ").lower(),
                  reasons=[why_file], evidence=[f["id"]] if f["matches"] else [], banks=case["banks"])
-    case["stolen"] = s["stolen"]
+    s["stolen"] = case["stolen"] = sum(s["transfers"][r]["amount"] for r in _counted(s))
     holdings = await trace(city, _run_id(run_key), seeds)
     if not s.get("traced_once"):
         s["traced_once"] = True
@@ -1103,10 +1399,14 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
     strays_open = await _lift_strays(case, holdings)
     if not closing and _unconfirmed(s):
         await ask(case, "TRANSACTION_ID", "We found a payment in the caller's own records; their answer confirms it or corrects us.")
-        if s.get("asked", {}).get("TRANSACTION_ID") in ("NONE", "LATER") and not s.get("claimed_amount"):
-            await ask(case, "AMOUNT_AND_TIME", "The caller has no transfer id; the amount and time confirm the payment we found, or correct us.")
+        # Of several payments an id settles only one, and every question takes 5 city minutes: then both are asked at the same time.
+        if (len(_open_finds(s)) > 1 or s.get("asked", {}).get("TRANSACTION_ID") in ("NONE", "LATER", "AVAILABLE")) and not s.get("claimed_amount"):
+            await ask(case, "AMOUNT_AND_TIME", "The amount and time show which of the payments we found are part of the theft, or correct us.")
+        if len(_open_finds(s)) > 1 and s.get("asked", {}).get("TRANSACTION_ID") == "NONE" and (s.get("claimed_amount") or s.get("asked", {}).get("AMOUNT_AND_TIME") == "NONE"):
+            await ask(case, "PAYMENT_PROOF", "Several payments fit and what the caller knows does not tell them apart: a receipt or an SMS would name the right one.")
     if not closing:
         await ask(case, "HOW_IT_HAPPENED", "The caller's own account of what happened is needed as a statement and to tell theft from a quarrel.")
+    s["followed"] = list(holdings)      # an account whose payment was dropped from the case no longer uses up the amount that may be frozen
     for h in sorted(holdings.values(), key=lambda x: x.hop):
         memo = await _decide_and_freeze(case, h, now, closing)
         # `_covered` counts a freeze request the bank has not answered, so that no second request is sent. For watching
@@ -1115,6 +1415,9 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         if still_moving and not closing and memo.get("decision") != "NO_FREEZE" and h.bank in ("BCB", "DOEL", "NEON", "OHB", "SKY"):
             await _keep_watch(case, h, now)
     _snapshot(case, holdings)
+    counted = _counted(s)
+    s["stolen"] = case["stolen"] = sum(s["transfers"][r]["amount"] for r in counted)
+    s["not_counted"] = sorted(set(s["transfers"]) - counted)
     await _mind_freezes(case, now, closing)
 
     permanent, temporary, cash = _totals(case)
@@ -1122,7 +1425,10 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
                 urgent=1 if (temporary or any(n["resting"] > n["frozen"] and n.get("decision") == "FREEZE" for n in s["map"]["nodes"])) else 0,
                 unsure=1 if any(a.get("unsure") for a in s.get("accounts", {}).values()) else 0)
     waiting = [a for a in open_actions(case) if a["type"] not in ("WATCH_ACCOUNT", "LIST_REQUESTS")]
-    unresolved = sum(max(n["resting"] - n["frozen"], 0) for n in s["map"]["nodes"] if n.get("decision") in ("FREEZE", "WATCH"))
+    asked_all = all(s.get("asked", {}).get(k) in ("NONE", "AVAILABLE") for k in ("TRANSACTION_ID", "AMOUNT_AND_TIME"))
+    beside = set(s["not_counted"]) if asked_all else set()       # finds the caller can say nothing more about: they do not hold the case up
+    unresolved = sum(max(n["resting"] - n["frozen"], 0) for n in s["map"]["nodes"]
+                     if n.get("decision") in ("FREEZE", "WATCH") and not set(n.get("roots", [])) <= beside)
     settled = not waiting and temporary == 0 and unresolved == 0 and not strays_open
     first_hop_honest = all(n.get("decision") == "NO_FREEZE" for n in s["map"]["nodes"] if n["hop"] == 1) and bool(s["map"]["nodes"])
     if first_hop_honest and not waiting and permanent == 0 and temporary == 0:
@@ -1151,12 +1457,7 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         else:
             outcome = "LOST"
         m = explain.money_breakdown(case)
-        why = [f"Reported: {m['reported']:,} Tk. Frozen for good: {m['frozen']:,} Tk. Taken out as cash: {m['cash']:,} Tk."]
-        for key, text in (("honest", "reached honest receivers and was not frozen"), ("temporary", "is only temporarily held and does not count as saved"),
-                          ("starting", "is in a freeze the bank accepted but that is not yet holding"), ("under_review", "is in a freeze under review after a rule change"),
-                          ("watched", "was traced to an account but is not held there (watched only, or the bank found less than was traced)"), ("unknown", "moved on where it could not be followed")):
-            if m[key]:
-                why.append(f"{m[key]:,} Tk {text}.")
+        why = _where_it_is(case, m)
         await close(case, outcome, why)
         return
     save_case(case)
@@ -1216,7 +1517,38 @@ async def _identity_check(case: dict, account_id: str, bank: str, force_close: b
     return True
 
 
-async def advance_release(case: dict, closing: bool = False, force_close: bool = False) -> None:
+RELEASE_TAKES = 2       # city minutes for a bank's answer to a release
+STRICT_RELEASE = {"doc_id": "CN-02", "needs_statement_of_source": True}     # no release rule in force at the bank: the full check of the City Notice, in full
+
+
+async def _next_freeze(case: dict, outcome: str, reasons: list[str]) -> bool:
+    """Note how this freeze of the owner was decided and move on to the next one, if there is one and time to check it."""
+    s, f = case["state"], case["state"]["freeze"]
+    # one entry per freeze: a close that failed is tried again and comes by here a second time
+    s["decided"] = [d for d in s.get("decided", []) if d["freeze_id"] != f["freeze_id"]] + [{**f, "lifted": outcome == "RELEASED", "why": reasons[:4]}]
+    if not s.get("more_freezes") or minutes_left(case["run_key"]) < RELEASE_TAKES + 2.5:
+        return False
+    s["freeze"] = s["more_freezes"].pop(0)
+    for key in ("release_result", "release_reason", "release_sent", "release_why"):
+        s.pop(key, None)
+    step(case["run_key"], case["case_id"], f"Looking at the owner's other freeze {s['freeze']['freeze_id']}", f"{s['freeze']['amount']:,} Tk on {s['freeze']['account_id']}",
+         reasons=[f"Freeze {f['freeze_id']} is decided: " + ("lifted." if outcome == "RELEASED" else "it stays."),
+                  "One message, several frozen amounts: each freeze rests on its own payment, so each is checked on its own."], banks=[s["freeze"]["bank"]])
+    case["banks"] = sorted({*case["banks"], s["freeze"]["bank"]})
+    return True
+
+
+def _all_freezes(s: dict, outcome: str, reasons: list[str]) -> tuple[str, list[str]]:
+    """Outcome and reasons of a release case: as decided for its one freeze, or for several of them together."""
+    decided = s.get("decided", [])
+    if len(decided) < 2 and not s.get("more_freezes"):
+        return outcome, reasons
+    lines = [f"Freeze {f['freeze_id']} ({f['amount']:,} Tk) " + ("was lifted: " if f["lifted"] else "stays: ") + " ".join(f["why"]) for f in decided]
+    lines += [f"Freeze {f['freeze_id']} ({f['amount']:,} Tk) stays: the run ends before it could be checked." for f in s.get("more_freezes", [])]
+    return "RELEASED" if any(f["lifted"] for f in decided) else "RELEASE_REFUSED", lines
+
+
+async def advance_release(case: dict, closing: bool = False, force_close: bool = False, last_call: bool = False) -> None:
     s, run_key, case_id = case["state"], case["run_key"], case["case_id"]
     if case["status"] != "OPEN":
         return
@@ -1224,7 +1556,7 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
     target = s["freeze"]
     account_id, bank = target["account_id"], target["bank"]
     policy = policy_for(bank, now[:10], run_key)
-    rule = policy.release or {}
+    rule = policy.release or STRICT_RELEASE
     if not s.get("caller_owns") and target.get("view") != "FULL":
         await close(case, "RELEASE_REFUSED", [f"{bank} is not connected, so neither the login nor a one-time code can show that the caller owns this account.",
                                               "A release needs a full identity check (City Notice 2); without it none is requested. The owner should go to the bank itself."],
@@ -1232,12 +1564,23 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
         return
     if not s.get("caller_owns") and not await _identity_check(case, account_id, bank, force_close):
         return
+
+    async def settle(outcome: str, reasons: list[str], **how) -> None:
+        """This freeze is decided. The owner's next one is looked at; after the last one the case closes with all of them."""
+        if await _next_freeze(case, outcome, reasons):
+            await advance_release(case, closing, force_close, last_call)
+        else:
+            await close(case, *_all_freezes(s, outcome, reasons), **how)
+
     # a bank's answer to a release we already sent comes first, whatever the hour
     if s.get("release_result") == "ACCEPTED":
-        await close(case, "RELEASED", s.get("release_why", ["The bank lifted the freeze."]))
+        await settle("RELEASED", s.get("release_why", ["The bank lifted the freeze."]))
+        return
+    if open_actions(case, "RELEASE_FREEZE") and (not last_call or _answer_in_time(case, "RELEASE_FREEZE")):
+        save_case(case)        # the bank has the request and its answer is on the way: a pending answer is not a refusal
         return
     if s.get("release_result") == "REJECTED":
-        await close(case, "RELEASE_REFUSED", [f"The bank refused the release ({s.get('release_reason') or 'no reason given'})."] + s.get("release_why", []))
+        await settle("RELEASE_REFUSED", [f"The bank refused the release ({s.get('release_reason') or 'no reason given'})."] + s.get("release_why", []))
         return
     needs_statement = bool(rule.get("needs_statement_of_source"))
     if not closing:
@@ -1255,7 +1598,8 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
     stolen_in = [t for t in history if t["dir"] == "IN" and (t["ref"] in traced or db.row(
         "SELECT 1 FROM trace_edges WHERE run_key=? AND ref=? AND to_account=?", (run_key, t["ref"], account_id)))]
     recent_in = [t for t in history if t["dir"] == "IN"][-12:]
-    payment = (stolen_in or [t for t in recent_in if t["amount"] == target["amount"]] or
+    # the payment behind THIS freeze: the one it was made for, else one of exactly its amount, else a reported one, else the largest
+    payment = ([t for t in stolen_in if t["ref"] in traced] or [t for t in recent_in if t["amount"] == target["amount"]] or stolen_in or
                sorted(recent_in, key=lambda t: -t["amount"])[:1] or [None])[-1]
     h = Holding(account_id=account_id, bank=bank, hop=1, info=info, history=history, view=info.get("view", "FULL"))
     if payment:
@@ -1286,15 +1630,16 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
                        .get(source["kind"], "The owner says it is business income, but the account's earlier months do not show such business."))
     in_theft = bool(stolen_in)
     if in_theft:
-        reasons.append("The payer reports this same payment as stolen, so the two accounts of one payment contradict each other.")
+        reasons.append("The payer reports this same payment as stolen, so the two accounts of one payment contradict each other."
+                       if payment in stolen_in else "Another payment that reached this account is reported as stolen.")
     release = (regular or steady) and claim_fits and len(judged["suspicious"]) < 2
     if in_theft and len(judged["suspicious"]) >= 1 and not regular:
         release = False
     evidence = [account_id] + ([payment["ref"]] if payment else []) + _statements(case)
     s["release_evidence"] = evidence
     unsure = [] if (regular or len(judged["suspicious"]) >= 2) else ["the account shows neither a clear history with this sender nor clear warning signs"]
-    if release and closing and not s.get("release_sent"):
-        await close(case, "RELEASE_REFUSED", ["The records support a release, but the run ends before a bank could answer a new request (a release takes 2 city minutes).",
+    if release and not s.get("release_sent") and minutes_left(run_key) < RELEASE_TAKES + 2.5:
+        await settle("RELEASE_REFUSED", ["The records support a release, but the run ends before a bank could answer a new request (a release takes 2 city minutes).",
                                               "No release was sent; the owner should ask the bank again."] + judged["honest"], unsure=unsure, evidence=evidence)
         return
     if release:
@@ -1307,15 +1652,15 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
                 s["release_sent"] = True
                 step(run_key, case_id, f"Asked {bank} to release freeze {target['freeze_id']} ({target['amount']:,} Tk)", "request sent (2 city minutes)",
                      reasons=why, evidence=evidence, basis=rule.get("doc_id"), unsure=unsure, banks=[bank], detail={"signals": judged})
-        if force_close:
-            await close(case, "RELEASE_REFUSED", ["A release was requested, but the bank had not answered when the run ended; the freeze is still in place."] + why,
+        if last_call:
+            await settle("RELEASE_REFUSED", ["A release was requested, but the bank had not answered when the run ended; the freeze is still in place."] + why,
                         unsure=unsure + ["whether the bank lifts the freeze after the run"])
             return
         save_case(case)
         return
-    why = reasons + judged["suspicious"] + (["This payment is part of a traced theft."] if in_theft else []) + [
+    why = reasons + judged["suspicious"] + (["This payment is part of a traced theft."] if in_theft and payment in stolen_in else []) + [
         "The records do not support the owner's explanation, so the freeze stays (owning the account is not a reason to release it)."]
-    await close(case, "RELEASE_REFUSED", why, unsure=unsure, evidence=evidence)
+    await settle("RELEASE_REFUSED", why, unsure=unsure, evidence=evidence)
 
 
 # ---- closing ----------------------------------------------------------------------------------
@@ -1338,14 +1683,23 @@ async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] 
     # honesty when unsure: everything the engine was not certain about goes into the closing record
     noted = [u for memo in case["state"].get("accounts", {}).values() for u in memo.get("unsure", [])]
     if _unconfirmed(case["state"]):
-        noted.append("the caller never named the payment; it was found in their own records")
+        noted.append(f"the caller never said whether {', '.join(sorted(_open_finds(case['state'])))} is stolen; we found it in their own records")
     unsure = list(dict.fromkeys((unsure or []) + noted))
     # near the end of a run a slow model call could cost the close itself: then the text comes from a fixed template
     to_caller, to_bank = await explain.closing_texts(case, outcome, reasons, unsure, use_model=minutes_left(run_key) > 3.0)
+    proposed = outcome
     try:
         await city.close_case(_run_id(run_key), case_id, outcome, to_caller, to_bank, evidence)
     except CityError as exc:
-        if exc.code not in ("CASE_CLOSED",):
+        known = await city_outcome(run_key, case_id) if exc.code in ("CASE_CLOSED", "RUN_FINISHED", "KEY_REUSED") else None
+        if known:       # an earlier close got through although we never saw its answer: what the city holds is the outcome
+            outcome = known
+            reasons = ([f"The city had already closed this case as {known}"
+                        + (f", before we could record it; looked at again now we would have said {proposed}." if known != proposed else ": an earlier request got through without its answer reaching us.")]
+                       + reasons)
+        elif exc.code == "CASE_CLOSED":
+            unsure.append("which outcome the city holds: it says the case is closed, and its record could not be read")
+        else:
             failure(run_key, case_id, case["bank"], "case not closed", f"{exc.code}: {exc.message}")
             if exc.code == "RUN_FINISHED":
                 case.update(status="CLOSED", outcome="UNFINISHED", closed_at=city_now(run_key), message_to_caller=None, report_to_bank=to_bank)
@@ -1362,6 +1716,15 @@ async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] 
     save_case(case)
 
 
+async def city_outcome(run_key: str, case_id: str) -> str | None:
+    """The outcome the city itself holds for a case, or None when it holds none or does not answer."""
+    try:
+        found = await city.run(_run_id(run_key))
+    except CityError:
+        return None
+    return next((c.get("outcome") for c in found.get("cases", []) if c.get("case_id") == case_id), None)
+
+
 async def advance(run_key: str, case_id: str, closing: bool = False, force_close: bool = False, last_call: bool = False) -> None:
     async with lock_for(run_key, case_id):
         case = load_case(run_key, case_id)
@@ -1371,7 +1734,9 @@ async def advance(run_key: str, case_id: str, closing: bool = False, force_close
             if case["kind"] == "THEFT":
                 await advance_theft(case, closing, force_close, last_call)
             elif case["kind"] == "RELEASE":
-                await advance_release(case, closing, force_close)
+                await advance_release(case, closing, force_close, last_call)
+            plans.remember(case)        # what the decisions now aim at, and why that changed (core/plan.py)
+            save_case(case)
         except CityError as exc:
             failure(run_key, case_id, case.get("bank"), "step failed", f"{exc.code}: {exc.message}")
             save_case(case)
@@ -1415,6 +1780,14 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(run_key, freeze_id) DO UPDATE SET kind=excluded.kind, status='ACTIVE', updated=excluded.updated",
                        (run_key, result["freeze_id"], case_id, account, bank, body["amount"], result.get("kind", "PERMANENT"), "ACTIVE",
                         body["basis"], db.dumps(body["evidence"]), now))
+                if db.row("SELECT 1 AS x FROM rule_overrides WHERE run_key=? AND withdrawn=?", (run_key, body["basis"])):
+                    # its rule was withdrawn while this answer was on its way: the change could not mark a freeze we did not know yet
+                    try:
+                        seen = await city.freeze(_run_id(run_key), result["freeze_id"]) or {}
+                    except CityError:
+                        seen = {"status": "UNDER_REVIEW"}        # confirming once too often costs nothing, a forgotten review costs the freeze
+                    if seen.get("status") == "UNDER_REVIEW":
+                        db.run("UPDATE freezes SET status='UNDER_REVIEW' WHERE run_key=? AND freeze_id=?", (run_key, result["freeze_id"]))
                 say(run_key, case_id, f"{bank} accepted the freeze on {account}",
                      f"{body['amount']:,} Tk, {result.get('kind', '').lower()}" + (" (renewed)" if result.get("renewed") else ""),
                      reasons=["A temporary freeze ends by itself unless it is confirmed." if result.get("kind") == "TEMPORARY"
@@ -1429,7 +1802,7 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                      basis=body["basis"], evidence=body["evidence"], banks=[bank], actor=bank)
             else:
                 reason = result.get("reason", "UNKNOWN")
-                memo["lessons"] = sorted(set(memo["lessons"]) | {reason})
+                memo["lessons"] = sorted(set(memo["lessons"]) | {f"{reason}:{body.get('channel') or 'NONE'}" if reason == "WRONG_CHANNEL" else reason})
                 if reason == "BASIS_INVALID":
                     memo["barred"] = sorted(set(memo["barred"]) | {body["basis"]})
                 memo["said"] = ""
@@ -1475,11 +1848,17 @@ async def apply_result(run_key: str, action_id: str, result: dict) -> str | None
                 reasons=[] if status == "ACCEPTED" else ["The freeze is still in place. If we hold more evidence it is sent once more; otherwise the freeze is reported as unresolved."],
                 evidence=body.get("evidence", []), banks=case["banks"], actor="bank")
         elif kind == "RELEASE_FREEZE":
-            s["release_result"], s["release_reason"] = status, result.get("reason")
+            if (s.get("freeze") or {}).get("freeze_id") == body["freeze_id"]:       # an owner can have several: the answer counts for its own freeze only
+                s["release_result"], s["release_reason"] = status, result.get("reason")
             if status == "ACCEPTED":
                 db.run("UPDATE freezes SET status='RELEASED', updated=? WHERE run_key=? AND freeze_id=?", (now, run_key, body["freeze_id"]))
             say(run_key, case_id, f"Release of freeze {body['freeze_id']}", "lifted" if status == "ACCEPTED" else f"refused: {result.get('reason')}",
                  evidence=body.get("evidence", []), banks=case["banks"], actor="bank")
+            first = db.row("SELECT case_id, bank, amount FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, body["freeze_id"]))
+            if status == "ACCEPTED" and first and first["case_id"] != case_id:      # the case that had placed it keeps its outcome, and its record says what changed
+                say(run_key, first["case_id"], f"Freeze {body['freeze_id']} of this case was lifted later", f"{first['amount']:,} Tk is no longer frozen",
+                    reasons=[f"The owner asked for it in case {case_id}, and the bank agreed.", "The outcome of this case stays as it was when it was closed."],
+                    evidence=[body["freeze_id"]], banks=[first["bank"]], actor="bank")
         elif kind == "ESCALATE":
             account = body["account_id"]
             if status == "APPROVED":

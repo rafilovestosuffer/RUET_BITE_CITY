@@ -67,7 +67,14 @@ enforced in the server's read model.
 | A bank changes a rule during the run | New rule card for this run only; freezes under review are confirmed again | Step "... replaced ... with ..." | `core/pipeline.on_rule_change` |
 | The model is slow or down | 12 s, then 8 s on a second provider; then a keyword reader and fixed texts in the caller's language; after 3 failures in a row the model is skipped for 45 s | Failures: "no model answered"; LLM cost page, column Failed | `llm/gateway.py`, `core/understand.fallback_message` |
 | A bank changes its rule, or a police report arrives, while the model is down | The new circular is read by patterns in English and Bangla: a freeze only where the text names it with the trace, stated evidence and limits, never a carried-over permission; a text the patterns cannot read allows nothing. A text PDF is read by patterns and still checked against the records; a scan is read again three city minutes later. The model's reading replaces the pattern card when it is back | Timeline: "read by patterns because no model answered"; Failures: "replacement document read without a model" | `core/rules.read_by_patterns` (equal to the reviewed cards on all 97 library documents, `tests/test_ported.py`), `core/understand.file_by_patterns`, `core/engine._read_files_again` |
-| The run is about to end | 9 city minutes left: confirm; 4: close what is not waiting for a bank; 1.5: close the rest, with fixed closing texts | Every case closed; no temporary freeze left | `core/pipeline.housekeeping` |
+| A request waits for a bank, and its rule, the money or the desk hour changes meanwhile | Checked again right before every later attempt; if it no longer holds it is taken back and the case decides again. One that may have arrived is never replaced | Failures: "waiting request was out of date"; step "Withdrew ..." | `core/engine.outdated` |
+| The run is about to end | 9 city minutes left: confirm; 4: close what is not waiting for a bank; 2: close the rest (waiting only for an answer that is due in time), with fixed closing texts | Every case closed; no temporary freeze left | `core/pipeline.housekeeping` |
+
+**The one story to tell (run R-83, case K-5; the same happens in every test-8):** open "The plan" on the case page. We had asked
+Doel for 4,777 Tk. While the bank worked on it, 355 Tk left. The plan changed by itself: freeze 4,777 became freeze 4,422, and the
+account the 355 Tk went to was watched from that minute. Doel refused the first request (not enough balance) and took the second.
+At 00:01 Doel changed its rule; the plan moved from DW-C11 to DW-C12. End: 49,575 of 50,000 Tk frozen, nobody clicked.
+Look up the same case in the run that is shown live before telling it; never quote it if that run does not hold it.
 
 **When a decision turns out to be wrong**
 
@@ -82,6 +89,8 @@ enforced in the server's read model.
 
 | Question | Answer | Show | Owner |
 |---|---|---|---|
+| Is it an agent? Where is the plan? | It pursues a goal, looks again after every event, checks each action before it is sent and changes its plan when the facts change. The plan is stored with its changes and causes. The decisions are code, not a model, so they can be replayed and explained. | "The plan" on a case page; `core/plan.py`, `core/engine.advance` | |
+| What did you get wrong today? | A request refused for its channel at 23:30 taught our code the wrong lesson for the rest of the run, and 41,779 Tk left as cash. We found it in a replay, fixed it, and a test holds it. | `docs/VERIFICATION.md` row 56 | |
 | Why not an agent that calls tools? | Messages, files and payment notes are untrusted; our model has no tools and returns typed fields only; a freeze also needs a matching transfer; and one city minute is 9 seconds. | `llm/gateway.py`, `core/understand.py` | |
 | What if the LLM misreads a message? | It can delay a case; it cannot be enough for a freeze. A theft story is not erased by one vague later answer. With no model, a keyword reader keeps the engine running. | `core/understand.py` | |
 | How do you catch a liar? | Claim first, ledger second: the transfer must exist, and a receiver the caller paid before or a long-established business is not frozen. | A REJECTED case | |
@@ -101,6 +110,8 @@ enforced in the server's read model.
 ## Numbers we can show (local Test Runner, 2027-01-01)
 
 - 12 single cases and 8 problem sets closed with the expected kind of outcome; the two full problems at 9 s per city minute, twice (R-29/R-30 and, after three reviews' fixes, R-44/R-43): 21 messages, 13 cases, all closed before the run ended, same outcomes both times.
+- After the last review, on the code we submit: both full problems together at judging speed (R-101, R-102): 13 of 13 cases closed, 107 events handled, one bank
+  refusal, corrected by the service itself.
 - Median time from a theft message to the first freeze request: 1.7 city minutes over 43 cases (admin Overview; runs at 1 to 9 s per city minute).
 - LLM cost 0.001-0.003 USD per case; 3 calls for a simple theft.
 - A search of every stored text value and the log for phone numbers: 0 (`tools/check_private_logs.py`).

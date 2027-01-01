@@ -5,6 +5,7 @@ sees only the bank, the amount and the status, because that is all it needs to d
 """
 import re
 
+from ..core import plan as plans
 from ..core.explain import money_breakdown
 from ..llm.gateway import case_cost
 from ..store import db
@@ -38,6 +39,16 @@ def _visible_links(run_key: str, linked: list[str], bank: str | None) -> list[st
     return [cid for cid in linked if bank in db.loads((db.row("SELECT banks FROM cases WHERE run_key=? AND case_id=?", (run_key, cid)) or {}).get("banks"), [])]
 
 
+def frozen_now(c: dict, state: dict) -> int:
+    """What the banks hold for a case at this moment. While a case is open that is its own running figure; a closed case's figure is
+    history (`frozen_at_close`), because a freeze can be released, lapse or go under review afterwards."""
+    if c["status"] != "CLOSED" or not c["frozen"]:
+        return c["frozen"]
+    rows = db.rows("SELECT freeze_id, amount FROM freezes WHERE run_key=? AND case_id=? AND kind='PERMANENT' AND status IN ('ACTIVE','UNDER_REVIEW')",
+                   (c["run_key"], c["case_id"]))
+    return sum(f["amount"] for f in rows if f["freeze_id"] not in state.get("strays", []))
+
+
 def case_rows(run: str | None, bank: str | None) -> list[dict]:
     sql, args = "SELECT * FROM cases WHERE 1=1", []
     if run:
@@ -56,13 +67,36 @@ def case_rows(run: str | None, bank: str | None) -> list[dict]:
         nodes = state.get("map", {}).get("nodes", [])
         at_risk = sum(max(n["resting"] - n["frozen"], 0) for n in nodes if n.get("decision") in ("FREEZE", "WATCH") and (bank is None or n["bank"] == bank))
         out.append({"run_key": c["run_key"], "case_id": c["case_id"], "kind": c["kind"], "status": c["status"], "outcome": c["outcome"],
-                    "bank": c["bank"], "banks": db.loads(c["banks"], []), "stolen": c["stolen"], "frozen": c["frozen"], "escaped": c["escaped"],
-                    "urgent": bool(c["urgent"]), "unsure": bool(c["unsure"]),
+                    "bank": c["bank"], "banks": db.loads(c["banks"], []), "stolen": c["stolen"], "frozen": frozen_now(c, state), "escaped": c["escaped"],
+                    "frozen_at_close": c["frozen"] if c["status"] == "CLOSED" else None, "urgent": bool(c["urgent"]), "unsure": bool(c["unsure"]),
                     "headline": c["headline"] if bank is None or c["bank"] == bank else "A case opened through another bank.", "opened_at": c["opened_at"],
                     "closed_at": c["closed_at"], "at_risk": at_risk, "temporary": temp["amount"] or 0, "temporary_since": temp["since"],
                     "last_step": _mask_foreign(last.get("step"), bank), "top_reason": _mask_foreign((db.loads(last.get("reasons"), []) or [""])[0], bank),
                     "linked": _visible_links(c["run_key"], db.loads(c["linked"], []), bank), "cost": case_cost(c["run_key"], c["case_id"])})
     return out
+
+
+def plan_view(c: dict, state: dict, bank: str | None) -> dict:
+    """The case's plan for a viewer. A bank reads the lines that concern itself or no bank in particular; lines about another bank keep
+    only that bank's name, and what the caller is asked stays with the bank the caller wrote to (the same rules as for the steps)."""
+    plan = plans.describe(c["run_key"], c["case_id"], c["kind"], c["status"], state)
+    if bank is None:
+        return plan
+    own_caller = c["bank"] == bank
+
+    def line(x: dict) -> dict:
+        if x.get("banks") and bank not in x["banks"]:
+            return {"text": f"An answer or a step at {', '.join(x['banks'])}.", "banks": x["banks"], "reduced": True}
+        return {**{k: v for k, v in x.items() if k != "account"}, "text": _mask_foreign(x["text"], bank)}
+
+    def cause(x: dict) -> dict:
+        return line(x) if own_caller or not x["text"].startswith(CALLER_WORDS) else {"text": CALLER_WORDS_NOTE, "banks": x["banks"], "reduced": True}
+    plan["waiting"], plan["next"] = [line(x) for x in plan["waiting"]], [line(x) for x in plan["next"] if own_caller or not x.get("caller")]
+    plan["missing"] = [line(x) for x in plan["missing"]] if own_caller else []
+    plan["revisions"] = [{**r, "because": [cause(x) for x in r["because"]], "changes": [
+        {**x, "account": _mask_foreign(x["account"], bank), **({} if not x["account"] or PREFIX_BANK.get(x["account"][:2]) == bank else {"was": "", "now": "changed at another bank"})}
+        for x in r["changes"]]} for r in plan["revisions"]]
+    return plan
 
 
 CALLER_WORDS = ("Caller's answer", "Read the file", "Read the message", "Another message", "Checked the file", "Matched the caller")
@@ -131,13 +165,16 @@ def case_detail(run_key: str, case_id: str, bank: str | None) -> dict | None:
     corrections = db.rows("SELECT * FROM corrections WHERE run_key=? AND case_id=?" + (" AND bank=?" if bank else ""),
                           (run_key, case_id, bank) if bank else (run_key, case_id))
     return {"case": {"run_key": run_key, "case_id": case_id, "kind": c["kind"], "status": c["status"], "outcome": c["outcome"], "bank": c["bank"],
-                     "banks": db.loads(c["banks"], []), "stolen": c["stolen"], "frozen": c["frozen"], "escaped": c["escaped"],
+                     "banks": db.loads(c["banks"], []), "stolen": c["stolen"], "frozen": frozen_now(c, state), "escaped": c["escaped"],
+                     "frozen_at_close": c["frozen"] if c["status"] == "CLOSED" else None,
+                     "unconfirmed": bool(state.get("transfers")) and set(state["transfers"]) <= plans.open_finds(state),
                      "headline": _mask_foreign(c["headline"], bank) if bank is None or c["bank"] == bank else "A case opened through another bank.", "opened_at": c["opened_at"], "closed_at": c["closed_at"], "urgent": bool(c["urgent"]),
                      "unsure": bool(c["unsure"]), "linked": _visible_links(run_key, db.loads(c["linked"], []), bank), "cost": case_cost(run_key, case_id),
                      "message_to_caller": c["message_to_caller"] if bank is None or c["bank"] == bank else None,
                      "report_to_bank": _mask_foreign(c["report_to_bank"], bank) if bank is None or c["bank"] == bank else
                      (f"Outcome: {c['outcome']}. The full report went to the bank the customer wrote through; your bank's part is in the steps above." if c["outcome"] else None)},
             "money": money_breakdown({"run_key": run_key, "case_id": case_id, "kind": c["kind"], "state": state}) if bank is None or c["bank"] == bank else None,
+            "plan": plan_view(c, state, bank),
             "steps": steps, "messages": messages, "freezes": freezes, "map": graph, "corrections": corrections,
             "scope_note": None if bank is None else
             "You see this case because it involves your bank. Steps, accounts and messages of other banks are shown in reduced form: "

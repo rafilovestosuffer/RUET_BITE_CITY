@@ -75,3 +75,99 @@ duplicate event, restart in the middle): same outcomes as the undisturbed runs R
 | 43 | No watch on an account while its freeze request was still with the bank (R-43: 355 Tk left unseen for 3 city minutes) | Fraud | `engine._held` counts only what a bank holds; the account is watched until then (`engine._keep_watch`) | `test_an_account_is_watched_while_its_freeze_request_is_still_with_the_bank`; R-54 | VERIFIED_FIXED |
 | 44 | Renewed watches started 1.5 to 4 city minutes after the old one ended | Backend | The bank's `ends_at` is stored; the next watch starts 5 city minutes before it | `test_a_watch_is_renewed_before_it_ends...`; R-54: overlap of 2.9 minutes, no gap | VERIFIED_FIXED (R-54 at 3 s; R-59 at 9 s with R-57 beside it: renewal active 2 minutes before the old watch ended) |
 | 45 | Two overlapping watches would write the same transfer twice in a case's record | Product | One line per case, account and transfer (`pipeline.handle`) | `test_one_transfer_told_by_two_watches...`; R-54: 18 events, no double line | VERIFIED_FIXED |
+
+## Fifth review: an outside review of the engine, checked claim by claim (12:38-13:10)
+
+Each claim was first turned into a test and run against the unchanged code (commit 0800df2): 16 of the first 18 tests failed there.
+All tests named here are in `backend/tests/test_decision_safety.py` and `backend/tests/test_plan.py`.
+
+| # | Finding | Found by | Fix | Evidence | Status |
+|---|---|---|---|---|---|
+| 46 | A caller with two payments in their records names one of them: both were taken as stolen, both receivers were asked to be frozen | Outside review | Each payment is borne out or dropped on its own (`engine._settle_found`, `_open_finds`) | `test_naming_one_of_two...`, `test_the_other_payment_stays_open...` | VERIFIED_FIXED |
+| 47 | A police report whose amount contradicts the bank confirmed the payments it names | Outside review | Only a paper that agrees with the records bears a payment out; a payment known only from a contradicting paper is a lead | `test_a_paper_that_contradicts...` (2 tests) | VERIFIED_FIXED |
+| 48 | "Later" to both questions plus a theft story confirmed two payments | Outside review | A story never chooses between payments; it counts only when there is a single one that fits | `test_later_is_not_an_answer...` | VERIFIED_FIXED |
+| 49 | A request waiting for a bank that was down went out under a rule withdrawn meanwhile | Outside review | `engine.outdated`, asked before every later attempt: rule, amount left, desk hour. A request that may have arrived is never replaced | `test_a_waiting_request_...` (3 tests), `test_a_request_that_may_have_reached...` | VERIFIED_FIXED |
+| 50 | The withdrawn rule stayed usable while the model read the new one (up to 20 s) | Outside review | The old rule is out first, the new one is read second; the bank's cases wait those seconds, and no older document steps in | `test_the_old_rule_is_out...`, `test_a_rule_that_is_being_read...` | VERIFIED_FIXED |
+| 51 | A freeze of 130,000 Tk under review was confirmed without the approval its rule asks for; an approval for less counted | Outside review | `_mind_freezes` stops on a missing approval and asks for it (`_ask_approval`); the amount must be covered | `test_a_large_freeze_under_review...` | VERIFIED_FIXED |
+| 52 | A release was refused 4 city minutes before the end although its answer was due in 2 | Outside review | A pending answer is waited for while it is due in time (`_answer_in_time`) | `test_a_release_the_bank_is_still_working_on...` | VERIFIED_FIXED |
+| 53 | With no release rule in force, a release needed no statement | Outside review | The full check of City Notice 2 applies (`STRICT_RELEASE`) | `test_with_no_release_rule...` | VERIFIED_FIXED |
+| 54 | After `CASE_CLOSED` our own proposed outcome was stored, not the city's | Outside review | `engine.city_outcome`, also when a run ends with a case open here | `test_when_the_city_says...` | VERIFIED_FIXED |
+| 55 | Money released later still counted as frozen in the first case | Outside review | The panels show what is frozen now; the figure at closing is kept beside it, and the first case gets a line | `test_money_released_later...` | VERIFIED_FIXED |
+| 56 | **Every later request went out with the wrong channel.** A request refused at 23:30 for its channel taught the run "use the other channel" for good: refused four times, 41,779 Tk lost (run R-82) | This review, live run | The refused channel is remembered, not a flip; no request is sent in the last 30 city seconds before a desk changes | `test_a_request_that_crossed_the_closing_hour...`; R-83: 41,779 Tk frozen | VERIFIED_FIXED |
+| 57 | Withdrawing a rule brought back the older document it had replaced (NB-C14 withdrawn: NB-C09 in force again) | This review | What was replaced stays replaced (`rules._library`) | `test_a_document_that_was_replaced_long_ago...` | VERIFIED_FIXED |
+| 58 | A wrong freeze that was being lifted used up the amount that may be frozen on the right account | This review | Only accounts still in the case count (`s["followed"]`) | `test_an_excluded_payment...` (25,000, not 16,000) | VERIFIED_FIXED |
+| 59 | An owner with two frozen amounts had only the larger one looked at, and was told the freeze was lifted | This review | Each freeze is checked on its own payment; the text says what was lifted and what stays | `test_an_owner_with_two_freezes...` | VERIFIED_FIXED (not seen in a live run) |
+| 60 | A release asked for 8 city minutes before the end was refused although it takes 2 | This review | The real minutes decide, not the sweep | `test_a_release_that_can_still_finish...` | VERIFIED_FIXED |
+| 61 | Money given back to its owner could be frozen again by the theft case if that was still open | This review | A freeze lifted for its owner is not repeated | `test_money_given_back...` | VERIFIED_FIXED |
+| 62 | One payment that already had its case made a whole new report a duplicate, hiding a second payment | Outside review (asked as a check) | Only the covered payment is left out (`_look_in_own_records`) | `test_a_payment_that_has_its_case_does_not_hide...` | VERIFIED_FIXED |
+| 63 | The plan behind the decisions was not stored; "what happens next" was read from sentences | Outside review | `core/plan.py`: goal, waiting, missing, next, and every change with its cause, scoped per bank | `test_plan.py` (3 tests); 21 bank views of R-83/R-84: no other bank's account id | VERIFIED_FIXED |
+
+**Then a second reader went over these very fixes** (a separate Claude session that saw only the change, 13:10-13:19) and found what they had
+broken or left open. Each point has its test; all are fixed.
+
+| # | Finding in the fixes | Fix | Evidence |
+|---|---|---|---|
+| 64 | "25,000" fits two found payments: the service then looked for a third one of that amount, took the usual payee's and dropped both real ones | Several fits settle nothing and start no search (`_sets_that_make`) | `test_an_amount_that_fits_two_payments...` |
+| 65 | A 504 (it may have worked) followed by a 503 was read as "never arrived": a second request could go out | The first unclear answer stays on record, across tries and attempts (`city/client.call`, `engine.kept_error`) | `test_one_lost_answer_is_enough...` |
+| 66 | A total larger than everything found left the second payment unfrozen | More is gone than all of them together: each is part of it, and the rest is looked for | `test_a_total_larger_than_all_we_found...` |
+| 67 | A renewal waiting for its bank was taken back and written again every minute | The freeze it renews does not count against it | `test_a_renewal_waiting_for_its_bank...` |
+| 68 | An owner with two freezes: a refusal of the first one ended the case; the bank's report named the wrong outcome | Every freeze is decided, then one closing says what was lifted and what stays (`_next_freeze`, `_all_freezes`) | `test_a_freeze_that_stays_does_not_hide...`, `test_a_release_answer_counts_only...` |
+| 69 | A payment dropped and named later stayed outside the count | Strays are worked out anew each time | `test_a_dropped_payment_that_is_named_later...` |
+| 70 | A broken PDF or an hour like "11:30 PM" in a changed rule could block its bank for the run | A file that cannot be opened counts as unread; hours are read in both forms, anything else is ignored | `test_a_rule_whose_file_is_broken...`, `test_hours_written_another_way...` |
+| 71 | A third bank could read in the plan which payment the caller is asked about | The line stays with the caller's bank | `test_a_third_bank_does_not_see...` |
+| 72 | After a close that failed and was tried again, an owner with two freezes was told a multiple of the amount that stays | One entry per freeze (`_next_freeze`) | `test_a_close_that_fails_and_is_tried_again...` |
+| 73 | A changed rule whose file could not be fetched once was then read as an empty document | No page in hand: no model is asked, and the file is fetched again on every retry | `test_a_rule_file_that_could_not_be_fetched...` |
+| 74 | "60,000 in two payments" took an unrelated 9,000 as stolen although a payment of 35,000 makes the sum exactly (older than this change) | Payments beside the named one are tried first; the count must not speak against it | `test_a_total_that_another_payment_makes_exactly...` |
+| 75 | A lift not yet sent still went out after the caller had named the payment | It is taken back, and can be asked for again under a new key if it is needed after all | `test_a_lift_that_was_never_sent...`, `test_a_lift_waiting_for_its_bank...`, `test_a_lift_that_was_taken_back...` |
+| 76 | Several payments beside the named one could each complete the caller's total: an unrelated find was frozen all the same | Several possibilities settle nothing | `test_a_total_that_several_payments_could_make...` |
+
+Not taken over from the outside review: a planner, critic or evaluator model; approval states that wait for a person; a list of eleven
+validation codes. The checks it asks for exist as code; the names would add words, not safety.
+Replaying runs on the changed code (2 s per city minute, throw-away SQLite): R-83 (test-8) and R-84 (test-7), all 13 cases with the
+outcomes of R-59 and R-57.
+Single cases on the same code: D6 (R-85), D9 (R-86), D12 (R-87), D5 (R-88), D7 (R-89), D3 (R-90), D8 (R-91), D10 (R-92): all with the outcomes
+listed in HANDOFF, the same amounts frozen.
+Vague reports (the theft message replaced by "There is some unwanted transaction from my account", no id, no files): D8 (R-93) RECOVERED
+50,000, both payments found by the service and then borne out one by one; D1 (R-94) and D2 (R-96) RECOVERED; D9 (R-95) PARTIAL 43,692 of 60,000, as with the
+full message. After both questions were asked at once the two later freezes of D9 were requested 9 city minutes after the case opened instead of 14 (R-100).
+At judging speed (9 s per city minute, both problems at the same time): R-97/R-98 before the fixes of rows 64-76 and R-101/R-102 after rows 64-75:
+13 of 13 cases closed, 107 events all handled, no temporary freeze left, the amounts of R-59/R-57, one refusal (the expected
+`INSUFFICIENT_BALANCE`, corrected), 0.034 USD. Drill R-99 (test-8, duplicate event, restart after the first case): resumed in 0.5 s, 8 of 8 cases as
+in the undisturbed run, no account frozen twice; its bank outage met no request, so it shows nothing about re-sending.
+Drill R-103 (D12, Doel Wallet unreachable from 23:34 until after its rule change): the freeze request of 30,000 Tk under DW-C11 was tried 6 times and never
+taken; when the bank was back it was withdrawn ("DW-C11 is no longer the rule in force") and decided again: 3,600 Tk under DW-C12, the money that was
+still there, and 3,135 Tk after more had left during the bank's 6 minutes. PARTIAL. The code before this change would have sent 30,000 Tk under the dead rule.
+In R-95 the same sentence was also put in the mouth of the account holder who had received the money: REJECTED, nothing frozen.
+
+## Simulated nights (14:00 onwards)
+
+`backend/tests/simcity.py` is a small Byte City behind the real HTTP client: accounts, thieves who keep moving money, five banks that follow
+their documents, and faults (events twice, late or lost, a bank down, lost answers, changed rules, restarts that wipe everything in memory).
+The service's own code runs unchanged on a virtual clock, so a night of 75 city minutes takes under a second. Only the simulator knows who is
+innocent; after every night `problems()` compares. 52 hand-made edge cases and 24 random nights are in `tests/test_nights.py`;
+`python tools/stress_nights.py --count 300 --faults` plays as many more as wanted, and `--show SEED` prints one night in full.
+
+What the nights found that nothing before had shown:
+
+| # | Finding | Fix | Evidence |
+|---|---|---|---|
+| 77 | **Byte City Bank: after one refused request we never asked again**, because its manual gives one request per account. When money moved during the bank's 6 minutes, everything left in the account was given up | Asked the Test Runner itself: a refused request does not count (R-108), nor does a freeze that was lifted (R-109); only a freeze in place does. The engine now asks again for what is left | seeds 101, 111, 126, 136, 168; `test_money_that_leaves_while_the_bank_is_working...` |
+| 78 | One theft told by two people, the first without naming a transfer, could run as two cases: 496 Tk more than the stolen money was frozen | Money another case holds for the same transfers counts (`_asked_by_others`), and the case whose transfers are all in another one closes as `DUPLICATE` (`_case_that_covers`) | seed 136; `test_mother_and_son_in_the_same_second...` |
+| 79 | While a request was with the bank, the same amount was asked for again every few minutes | What banks are being asked for is taken off the free balance first | seed 136 |
+| 80 | With no model, "আমার অ্যাকাউন্ট" (my account) was read as "মার অ্যাকাউন্ট" (mother's account): the owner was treated as a stranger and their records were not searched | The word must start at the beginning; "মায়ের", "ভাইয়ের" are understood too | seed 16 |
+| 81 | An event that got lost with nothing after it was noticed only when the run ended: a customer without an answer, five freezes left under review | The inbox is read once a city minute as well (`pipeline.catch_up`, routine) | seeds 2009, 2051, 2098 |
+| 82 | A rule withdrawn in the seconds between a bank's "accepted" and our storing it: the freeze was never confirmed again | The freeze's state is read from the city when its rule is already gone (`engine.apply_result`) | seed 1129 |
+
+**Reading, 117 texts in three languages** (`tests/reading_corpus.py`, written by a second session that did not know the reader's rules): thefts told in every way,
+amounts as people say them, relatives, liars, quarrels, owners, questions, spam, odd transfer ids, hidden orders. The model read 106 of 117 fully right, flagged
+all hidden orders and misread nothing about privacy. Without a model the keyword reader had 51 of the 107 it can be asked; it now has all 107.
+
+| # | Finding | Fix |
+|---|---|---|
+| 83 | With no model, the digits of "TX-7043816" were taken as an amount of 7,043,816 Tk, and the service then froze a second, unrelated payment | Ids, dates and times are no sums (`understand._sums`) |
+| 84 | "tx 7043816", "TX7043816." or Bangla digits were looked up as typed and not found, also with the model | One spelling for every id (`understand.transfer_ids`) |
+| 85 | The model left "has been stolen" without a story in 3 of 117 texts: the first account was only watched | The word itself decides then, in code |
+| 86 | A theft told after 3,000 characters was cut off and answered as spam | The beginning and the end are both read |
+
+A choice looked at and not taken: above 25,000 Tk Neon Bank makes a freeze permanent only with a police report. Two smaller requests would get round that
+rule, so we do not send them; without a report the temporary freeze is renewed and the record says what will end. In 15 of 15 practice cases the report came.

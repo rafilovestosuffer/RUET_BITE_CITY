@@ -32,6 +32,9 @@ class Bank:
     def __init__(self, down: int, status: int = 503, code: str = "BANK_UNAVAILABLE"):
         self.down, self.status, self.code, self.calls = down, status, code, []
 
+    async def account(self, run_id, account_id):
+        return None
+
     async def start_action(self, run_id, case_id, body, idem):
         self.calls.append((idem, db.dumps(body)))
         if len(self.calls) <= self.down:

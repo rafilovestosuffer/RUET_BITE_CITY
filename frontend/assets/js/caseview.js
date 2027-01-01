@@ -73,6 +73,21 @@ function outcome(d, r) {
       : nodes.some(n => n.decision === "WATCH") ? "The service is watching the account and acts if the money moves." : "The service is waiting for the next answer."];
 }
 
+/** The plan the service keeps for the case: what it is after, what it waits for, what comes next, and each change of plan with its cause. */
+function planPanel(d, state) {
+  const p = d.plan;
+  if (!p?.goal) return null;
+  const open = p.stage !== "Closed", list = (title, rows, none) => h("div", {}, h("h3", {}, title), rows.length ? h("ul", {}, rows.map(x => h("li", { class: x.reduced ? "soft" : "" }, sentence(x.text)))) : h("p", { class: "soft" }, none));
+  const changed = p.revisions || [], details = changed.length ? h("details", { class: "pad planlog", open: state.planOpen ?? open, ontoggle: e => { state.planOpen = e.target.open; } },
+    h("summary", {}, `The plan changed ${changed.length === 1 ? "once" : changed.length + " times"}: see what changed it`),
+    h("ol", { class: "changes" }, changed.map(r => h("li", {}, h("time", {}, clock(r.at)), h("div", {},
+      h("p", {}, h("b", {}, "Because: "), r.because.map(x => sentence(x.text)).join("; ")),
+      h("ul", {}, r.changes.map(x => h("li", {}, x.account ? h("b", {}, x.account + ": ") : null, x.was === "not in the case" ? "new, " : x.was ? [h("s", {}, plain(x.was)), " → "] : null, plain(x.now))))))))) : null;
+  return panel(["The plan", "list-checks"], h("div", { class: "pad" }, h("p", {}, h("b", {}, "Goal. "), p.goal),
+    open ? h("p", { class: "soft" }, `Now: ${p.stage.toLowerCase()}.${p.close_by ? ` To be closed by ${clock(p.close_by)}.` : ""}`) : changed.length ? null : h("p", { class: "soft" }, "The first plan held: nothing that happened made the service change it.")),
+    open ? h("div", { class: "pad summary planrow" }, list("Waiting for", p.waiting, "No bank owes an answer."), list("Still missing", p.missing, "Nothing is missing from the caller."), list("Next", p.next, "Look again when the next event arrives.")) : null, details);
+}
+
 /** One row per account the money reached: what was decided, how sure, why, under which rule, on which evidence. */
 function decisions(d, r, jump, onCorrect) {
   const last = new Map();   // account -> the latest step that judged it
@@ -228,13 +243,15 @@ export function caseView(page, runKey, caseId) {
       h("div", { class: "caserow" }, h("a", { class: "back", href: home }, icon("chevron-left", 16), "Back to cases"), nav),
       h("section", { class: "panel casetop" }, h("div", { class: "casehead" }, h("div", {}, h("h1", {}, `Case ${c.case_id}`, caseBadge(c), c.urgent ? badge("Urgent", "bad", "triangle-alert") : null, c.unsure ? badge("Unsure", "warn") : null,
         (c.linked || []).map(id => h("a", { class: "badge info", href: caseHref({ run_key: runKey, case_id: id }), title: "Money from both reports reached the same account" }, `Linked to ${id}`))), h("p", { class: "lead" }, c.headline || "")),
-        c.stolen ? h("div", { class: "amount" }, h("b", {}, taka(c.stolen)), h("span", {}, theft ? "reported stolen" : "in the report")) : null),
+        c.stolen ? h("div", { class: "amount" }, h("b", {}, taka(c.stolen)), h("span", {}, c.unconfirmed ? "found in the customer's records, not confirmed by them" : theft ? "reported stolen" : "in the report")) : null),
       theft && c.stolen ? moneyBar({ stolen: c.stolen, frozen: r.frozen, cash, open: c.status === "OPEN" }) : null,
       out ? h("p", { class: "verdict" }, h("b", {}, out[0] + ". "), out[1]) : null,
       facts([["Type", kindName(c.kind)], ["Banks", bankTags(c.banks)], ["Opened", `${clock(c.opened_at)}, ${day(c.opened_at)}`], ["Closed", c.closed_at ? clock(c.closed_at) : "Still open"], ["Last step", clock(d.steps.at(-1)?.at) || "–"],
+        c.frozen_at_close != null && c.frozen_at_close !== c.frozen ? ["Frozen when closed / now", `${taka(c.frozen_at_close)} / ${taka(c.frozen)}`] : null,
         ["Run", runName(c.run_key)], ["LLM cost", usd(c.cost) + " (estimate)"]])),
       d.scope_note ? h("p", { class: "note" }, icon("lock", 16), d.scope_note) : null,
       h("div", { class: "stack" },
+        planPanel(d, state),
         decisions(d, r, jump, mark),
         panel(["Money map", "activity"], moneyMap(d.map, r.pending), h("div", { class: "legend" }, [["frozen", "Frozen"], ["asked", "Requested or starting"], ["risk", "Not frozen yet"], ["cash", "Taken as cash"], ["honest", "Honest receiver"]].map(([k, t]) => h("span", {}, h("i", { class: "dot " + k }), t)))),
         h("div", { class: "work" },

@@ -52,6 +52,16 @@ OUTCOME_LINE = {
 }
 
 
+ONE_LIFTED = {       # an owner with several freezes: one was a mistake and is lifted, another stays
+    "en": "We checked each freeze on your accounts separately. One was lifted, and that money is yours to use. {n} Tk stays in place under another freeze for now: "
+          "if you have papers that show where that money came from, please take them to your bank.",
+    "bn": "আপনার অ্যাকাউন্টের প্রতিটি ফ্রিজ আলাদাভাবে দেখা হয়েছে। একটি তুলে নেওয়া হয়েছে, সেই টাকা ব্যবহার করতে পারবেন। {n} টাকার আরেকটি ফ্রিজ আপাতত বহাল থাকছে: "
+          "সেই টাকা কোথা থেকে এসেছে তার কাগজপত্র থাকলে ব্যাংকে নিয়ে যান।",
+    "banglish": "Apnar account er protiti freeze alada kore dekha hoyeche. Ekta tule neya hoyeche, shei taka byabohar korte parben. {n} takar arekta freeze apatoto bohal thakche: "
+                "shei taka kotha theke esheche tar kagojpotro thakle bank e niye jan.",
+}
+
+
 OUTCOME_TEXT = {      # fixed texts for when no model is used (end of a run, provider down)
     "en": {**OUTCOME_LINE, "RECOVERED": OUTCOME_LINE["RECOVERED"] + " Please file a police report and keep the transfer id; the bank returns the money.",
            "REJECTED": OUTCOME_LINE["REJECTED"] + " The bank's records do not show a theft; if you have new facts, please tell your bank.",
@@ -78,8 +88,10 @@ OUTCOME_TEXT = {      # fixed texts for when no model is used (end of a run, pro
 def money_breakdown(case: dict) -> dict:
     """Where the reported money is, in categories that do not overlap. Every text and screen is built from this one breakdown."""
     s = case["state"]
-    rows = db.rows("SELECT amount, kind, status FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))
-    nodes = s.get("map", {}).get("nodes", [])
+    rows = [r for r in db.rows("SELECT freeze_id, amount, kind, status FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))
+            if r["freeze_id"] not in s.get("strays", [])]       # a freeze we asked the bank to lift is not saved money
+    beside = set(s.get("not_counted", []))      # payments we found that the caller never said were stolen: outside the reported amount
+    nodes = [n for n in s.get("map", {}).get("nodes", []) if not (beside and set(n.get("roots", [])) <= beside)]
     held = lambda kind, status: sum(r["amount"] for r in rows if r["kind"] == kind and r["status"] == status)  # noqa: E731
     out = {"reported": s.get("stolen") or sum(t["amount"] for t in s.get("transfers", {}).values()),
            "frozen": held("PERMANENT", "ACTIVE"),
@@ -177,6 +189,9 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
         made = await ask_json("closing_message", system, facts, _TEXT_SCHEMA, max_tokens=350,
                               ctx={"run_key": case["run_key"], "case_id": case["case_id"]}) if use_model and lang == "en" else None
         to_caller = (made or {}).get("message") or (OUTCOME_TEXT.get(lang, OUTCOME_TEXT["en"])[outcome] + _figures(case, outcome, lang))
+    kept = [f for f in s.get("decided", []) + s.get("more_freezes", []) if not f.get("lifted")] if outcome == "RELEASED" else []
+    if kept and owner:          # an owner with several freezes: "the freeze on your account was lifted" would be half true
+        to_caller = ONE_LIFTED.get(lang, ONE_LIFTED["en"]).format(n=f"{sum(f['amount'] for f in kept):,}")
     to_caller = _hide_other_accounts(to_caller, s.get("caller_accounts", []))
 
     banks = ", ".join(case["banks"])
@@ -195,7 +210,8 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
         if s.get("transfers") else "",
         ("Accounts judged: " + " | ".join(accounts)) if accounts else "",
         ("Freezes: " + " | ".join(freezes)) if freezes else
-        (f"Freeze concerned: {s['freeze']['freeze_id']} on {s['freeze']['account_id']}, {s['freeze']['amount']:,} Tk." if s.get("freeze") else "Freezes: none."),
+        ("Freezes concerned: " + "; ".join(f"{f['freeze_id']} on {f['account_id']}, {f['amount']:,} Tk" + (" (lifted)" if f.get("lifted") else " (stays)" if f in s.get("decided", []) else "")
+                                            for f in s.get("decided") or [s["freeze"]]) + "." if s.get("freeze") else "Freezes: none."),
         ("Unsure about: " + "; ".join(unsure)) if unsure else "",
         f"Estimated LLM cost of this case: {case_cost(case['run_key'], case['case_id']):.5f} USD.",
         "Every step, with its evidence and the document behind it, is in the service's case record.",

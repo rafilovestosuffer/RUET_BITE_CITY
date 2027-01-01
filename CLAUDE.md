@@ -26,7 +26,11 @@ recorded reasons, both panels, reliability, cost, and a live presentation.
 - Tracing rule: lowest intermediate balance (`core/trace.py`). Freeze an amount, never an account.
 - Bank rules: LLM-built rule cards (`backend/prepared/rule_cards.json`, built by `tools/prepare_documents.py`),
   chosen at run time by code following City Notice 1 (`core/rules.py`). The API's rejection reason beats the card.
-- Closing sweep on the city clock: 9 min left confirm, 4 min close settled cases, 1.5 min close the rest (`pipeline.housekeeping`).
+- Closing sweep on the city clock: 9 min left confirm, 4 min close settled cases, 2 min close the rest, waiting only for a bank answer
+  that is due in time (`pipeline.housekeeping`, `engine._answer_in_time`).
+- A payment WE found (vague report) is confirmed or dropped on its own, never with its group (`engine._settle_found`).
+- A waiting request is checked again before every later attempt (`engine.outdated`); one that may have arrived is never replaced.
+- `core/plan.py` describes what the decisions aim at and why that changed; it decides nothing.
 - Phone numbers are removed at the edge (`privacy/redact.py`): event API, city client, log filter.
 
 ## Run and test

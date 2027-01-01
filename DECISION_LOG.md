@@ -140,3 +140,34 @@ Form: in the context of X, facing Y, we decided for Z and against W, to achieve 
   city connection, because run ids repeat on another server; (4) demo mode carries a "Demo data" badge: after 86745a2 nothing on the
   screen said that the people and amounts are fictional; (5) five key figures fit one row at 1366 px; (6) `docs/DESIGN.md` describes the
   new look. Rejected: going back to the old look. Evidence: browser check on R-59 and demo mode, 80 unit tests pass.
+- D25 13:05 (locked) After an outside review of the engine (GPT, pasted by Rafi), checked claim by claim with a failing test first; all ten defects it
+  reported were real. What was decided: (1) a payment WE found is confirmed or dropped on its own: by its id, a paper that agrees with the
+  records, the amount or number the caller gives, or the same receiver; "later" is no answer, a contradicting paper proves nothing, a story
+  never chooses between two payments; an unconfirmed one is watched, frozen only with two warning signs, and not counted as stolen;
+  (2) a request waiting for a bank is checked again right before every later attempt (rule in force, money left, desk hour) and taken back if it
+  no longer holds, but only when the bank certainly never took it: one whose answer was lost goes out again under its key, because a
+  replacement could freeze the money twice; (3) a withdrawn rule is out before the new one is read, and no older document steps in during those
+  seconds; (4) every missing condition blocks a confirmation, the bank's approval included; (5) a pending release is waited for while its
+  answer is due in time; (6) the city's outcome wins over ours; (7) the panels show what is frozen now and keep the closing figure beside it.
+  Rejected from the review: a planner / critic / evaluator model (cost, seconds, and decisions that cannot be replayed), eleven validation codes,
+  stopping at "LATER" when only one payment fits (the single payment is the evidence, the freeze can be undone). Evidence: `docs/VERIFICATION.md`
+  rows 46-63, `backend/tests/test_decision_safety.py`, runs R-83 and R-84 (13 cases, outcomes of R-59 and R-57).
+- D26 13:05 (locked) The `WRONG_CHANNEL` lesson keeps the channel that was refused instead of "use the other one". Why: in R-82 a request for 41,779 Tk
+  reached Old Harbour Bank seconds after 23:30, was refused for its channel, and the flip then sent every later request with the wrong one; 50,000 Tk
+  left as cash. Also: no request is sent in the last 30 city seconds before a bank changes desks. Evidence: R-82 against R-83 (41,779 Tk frozen).
+- D27 13:05 (locked) Every case keeps its plan (`core/plan.py`): goal, what it waits for, what is missing, what comes next, and each change with its
+  cause, written by code after every evaluation and shown on the case page as "The plan". It describes decisions and makes none. Why: judges and
+  officers ask why the service did one thing and then another; until now the page guessed it from sentences. A change counts only when the aim
+  changes (amount, account, rule, decision), so re-sending a request is no change of plan. A bank sees only its own lines.
+- D28 13:30 (locked) The change of D25-D27 was read by a second Claude session that saw only the diff. It found 4 regressions and 12 smaller points in two passes, all
+  reproduced and fixed with tests (`docs/VERIFICATION.md` rows 64-75). Decided with it: (1) an amount that fits several found payments settles nothing and starts no
+  search; (2) once any try of a request ended without a clear "it did not happen" (504, network, another 5xx), that stays on record and the request is never
+  replaced; (3) when the caller reports more than all payments found together, payments beside the named one that make the sum exactly come first, and only
+  without one are all finds taken as part of it; (4) an owner with several freezes gets one closing that says what was lifted and what stays.
+- D29 14:30 (locked, Rafi's request "all kind of edge case") The service is tested against a simulated city (`backend/tests/simcity.py`, `night_maker.py`,
+  `test_nights.py`, `tools/stress_nights.py`, described in `docs/TESTING.md`): whole nights on a virtual clock with the real code behind the real HTTP client, and a check
+  by a simulator that knows who is innocent. Why: the Test Runner repeats the same stories, so it no longer finds anything. It found six defects in 1,000 nights
+  that five reviews had not (`docs/VERIFICATION.md` rows 77-82). Decided with it: (1) Byte City Bank's "one request per account and case" means one freeze in place:
+  after a refusal or a release we ask again (asked the Test Runner, R-108 and R-109); (2) money another case holds for the same transfers is never frozen again, and a case
+  whose transfers are all in another one closes as DUPLICATE; (3) the city's inbox is read once a city minute; (4) above 25,000 Tk at Neon Bank without a police
+  report we do not split a request to get round the rule. Reading: 117 texts in three languages (`tests/reading_corpus.py`), rows 83-86.

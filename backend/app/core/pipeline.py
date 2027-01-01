@@ -5,16 +5,17 @@ import json
 import logging
 import re
 import time
+from datetime import datetime
 
 from ..city.client import CityError, city, city_tag
 from ..privacy.redact import hide_codes
 from ..store import db
 from . import engine, explain, outbox
-from .records import failure, load_case, new_case, note_city_time, save_case, step
+from .records import city_now, failure, load_case, new_case, note_city_time, save_case, step
 from .rulecards import extract_card
 from .rules import _library, read_by_patterns, unread_card
 from .files import pdf_to_text_or_images
-from .understand import read_message
+from .understand import read_message, transfer_ids
 
 log = logging.getLogger("pipeline")
 _tasks: set[asyncio.Task] = set()
@@ -85,8 +86,9 @@ def ingest(event: dict) -> tuple[str, int] | None:
     return run_key, n
 
 
-async def catch_up(run_key: str, gap: bool = False) -> int:
-    """Fetch from the city every event we do not hold (after a restart, or when a number was skipped: `gap`)."""
+async def catch_up(run_key: str, gap: bool = False, routine: bool = False) -> int:
+    """Fetch from the city every event we do not hold: after a restart, when a number was skipped (`gap`), and once a city minute
+    (`routine`), because a lost event leaves no gap until the next one comes, and that can take half the night."""
     if gap:
         await asyncio.sleep(1.5)     # events sent together can arrive in any order: fetch only what is still missing after a moment
     run = db.row("SELECT * FROM runs WHERE run_key=?", (run_key,))
@@ -101,6 +103,10 @@ async def catch_up(run_key: str, gap: bool = False) -> int:
             db.run("UPDATE runs SET status='ENDED' WHERE run_key=?", (run_key,))
         return 0
     fresh = 0
+    if routine:         # an event of the last moments is on its way and arrives by itself
+        now = datetime.fromisoformat(city_now(run_key))
+        events = [e for e in events if (now - datetime.fromisoformat(e["at"])).total_seconds() > 60]
+        held |= {r["n"] for r in db.rows("SELECT n FROM events WHERE run_key=?", (run_key,))}
     for event in events:
         if event["n"] in held:
             continue
@@ -110,7 +116,7 @@ async def catch_up(run_key: str, gap: bool = False) -> int:
         db.run("UPDATE runs SET last_n=? WHERE run_key=? AND last_n<?", (event["n"], run_key, event["n"]))
         spawn(handle(run_key, event["n"]))
         fresh += 1
-    if gap and fresh:
+    if (gap or routine) and fresh:
         failure(run_key, None, None, "events were missed", f"{fresh} event(s) after #{after} had not arrived",
                 handled="fetched from the city's inbox and handled through the same path")
     return fresh
@@ -190,8 +196,10 @@ async def handle(run_key: str, n: int) -> None:
                     case = load_case(run_key, c["case_id"])            # or it would write the case back as open afterwards
                     if case["status"] != "OPEN":
                         continue
-                    case.update(status="CLOSED", outcome=case.get("outcome") or "UNFINISHED", closed_at=event["at"])
-                    step(run_key, c["case_id"], "The run ended with this case still open", "not closed in time", banks=case["banks"])
+                    known = await engine.city_outcome(run_key, c["case_id"])      # a close whose answer we never saw may have got through
+                    case.update(status="CLOSED", outcome=known or case.get("outcome") or "UNFINISHED", closed_at=event["at"])
+                    step(run_key, c["case_id"], "The run ended with this case still open here", f"the city holds it as {known}" if known else "not closed in time",
+                         banks=case["banks"])
                     save_case(case)
         db.run("UPDATE events SET status='done' WHERE run_key=? AND n=?", (run_key, n))
     except Exception as exc:  # noqa: BLE001 - one bad event must never stop the service
@@ -251,7 +259,7 @@ async def on_message(run_key: str, m: dict) -> None:
     read = await read_message(m["text"], ctx)
     # What the caller reports: the transfer they named in the bank's form if there is one, else the ids they literally wrote.
     # An id the model "found" that is not in the text is dropped; other ids in the text are leads, weighed later.
-    written = [r for r in read.get("transfer_refs", []) if r in m["text"]]
+    written = [r for r in read.get("transfer_refs", []) if r in transfer_ids(m["text"])]
     refs = [m["transfer_ref"]] if m.get("transfer_ref") else list(dict.fromkeys(written))
     read["leads"] = [r for r in written if r not in refs]
     intent, lang = read["intent"], read.get("language", "en")
@@ -445,10 +453,12 @@ async def _release_intake(run_key: str, m: dict, read: dict, later: list) -> str
              reasons=["The caller does not own the frozen account; a release needs a full identity check (City Notice 2), and nothing about the account may be shared."
                       if frozen or foreign else "None of the caller's accounts has a freeze."], message_id=m["id"], banks=[m["bank"]])
         return "reply"
-    target = max(mine, key=lambda f: f["amount"])
+    mine.sort(key=lambda f: -f["amount"])
+    target = mine[0]
     case_id = await _open_city_case(run_id, m["id"])
     db.run("UPDATE messages SET case_id=? WHERE run_key=? AND message_id=?", (case_id, run_key, m["id"]))
-    state = {"language": lang, "freeze": {k: target.get(k) for k in ("freeze_id", "account_id", "amount", "kind", "basis", "bank", "view")},
+    asked = [{k: f.get(k) for k in ("freeze_id", "account_id", "amount", "kind", "basis", "bank", "view")} for f in mine]
+    state = {"language": lang, "freeze": asked[0], "more_freezes": asked[1:] if target["owned"] else [],       # looked at one after the other, each on its own payment
              "caller_accounts": own, "caller_owns": target["owned"], "messages": [m["id"]]}
     case = new_case(run_key, case_id, "RELEASE", target["bank"], customer["id"], state, read.get("summary", "")[:140])
     case["banks"] = sorted({m["bank"], target["bank"]})
@@ -488,17 +498,40 @@ async def on_caller_update(run_key: str, event: dict) -> None:
     await advance(run_key, msg["case_id"])
 
 
-async def on_rule_change(run_key: str, event: dict) -> None:
-    doc = event["document"]
+async def _rule_text(doc: dict) -> tuple[str, list]:
+    """The text of a document sent with a rule change, or the pictures of its pages when it is a scan."""
     text, images = doc.get("body") or "", []
     if doc.get("attachment"):
         try:
             pdf = await city.call("GET", doc["attachment"]["url"].replace("/v1", "", 1), raw=True)
             text, images = pdf_to_text_or_images(pdf)
-        except CityError:
-            pass
-    replaced = next((d["card"] for d in _library(run_key) if d["doc_id"] == event["withdrawn"]), None)
-    card = await extract_card(doc, text, images, {"run_key": run_key})
+        except Exception as exc:  # noqa: BLE001 - not reachable or not a readable PDF: the document then counts as unread, its bank is not blocked
+            log.warning("file of %s: %s", doc.get("id"), exc)
+    return text, images
+
+
+def _store_rule(run_key: str, event: dict, card: dict, text: str) -> None:
+    doc = event["document"]
+    db.run("INSERT INTO rule_overrides (run_key, doc_id, withdrawn, issuer, card, document, at) VALUES (?,?,?,?,?,?,?)"
+           " ON CONFLICT (run_key, doc_id) DO UPDATE SET withdrawn=excluded.withdrawn, card=excluded.card, document=excluded.document, at=excluded.at",
+           (run_key, doc["id"], event["withdrawn"], doc.get("issuer", event["bank"]), db.dumps(card),
+            db.dumps({k: doc.get(k) for k in ("id", "issuer", "title", "issued", "effective", "replaces")} | {"text": text[:6000]}), event["at"]))
+
+
+async def on_rule_change(run_key: str, event: dict) -> None:
+    doc = event["document"]
+    replaced = next((d["card"] for d in _library(run_key) + _library(None) if d["doc_id"] == event["withdrawn"]), None)
+    # The withdrawn rule is out from this moment, before the new one is read (a model can take 20 seconds, two city minutes):
+    # until then the bank's cases wait for it, and nothing is asked, confirmed or renewed under the old rule.
+    _store_rule(run_key, event, {**unread_card(doc["id"]), "reading": True}, doc.get("body") or "")
+    for freeze_id in event.get("freezes_under_review", []):
+        db.run("UPDATE freezes SET status='UNDER_REVIEW' WHERE run_key=? AND freeze_id=?", (run_key, freeze_id))
+    text, images = await _rule_text(doc)
+    try:
+        card = await extract_card(doc, text, images, {"run_key": run_key}) if text.strip() or images else None      # no page in hand: nothing to ask a model about
+    except Exception:  # noqa: BLE001 - whatever goes wrong while reading, the bank's cases must not wait for ever
+        log.exception("reading %s", doc["id"])
+        card = None
     by_patterns = False
     if card is None:
         # No model answered. Second reader: plain patterns (rules.read_by_patterns). It restates only what the text says
@@ -514,16 +547,11 @@ async def on_rule_change(run_key: str, event: dict) -> None:
         # until it is read: copying the old permissions under the new id would be inventing a rule. It is read again shortly.
         card = unread_card(doc["id"])
         failure(run_key, None, event["bank"], "replacement document could not be read", f"{doc['id']} replaces {event['withdrawn']}; it allows nothing until read")
+    _store_rule(run_key, event, card, text)
     if unread or by_patterns:
-        spawn(_read_rule_again(run_key, event, text, images))
-    db.run("INSERT INTO rule_overrides (run_key, doc_id, withdrawn, issuer, card, document, at) VALUES (?,?,?,?,?,?,?)"
-           " ON CONFLICT (run_key, doc_id) DO UPDATE SET withdrawn=excluded.withdrawn, card=excluded.card, document=excluded.document, at=excluded.at",
-           (run_key, doc["id"], event["withdrawn"], doc.get("issuer", event["bank"]), db.dumps(card),
-            db.dumps({k: doc.get(k) for k in ("id", "issuer", "title", "issued", "effective", "replaces")} | {"text": text[:6000]}), event["at"]))
-    under_review = event.get("freezes_under_review", [])
+        spawn(_read_rule_again(run_key, event))
     cases = set()
-    for freeze_id in under_review:
-        db.run("UPDATE freezes SET status='UNDER_REVIEW' WHERE run_key=? AND freeze_id=?", (run_key, freeze_id))
+    for freeze_id in event.get("freezes_under_review", []):
         f = db.row("SELECT case_id FROM freezes WHERE run_key=? AND freeze_id=?", (run_key, freeze_id))
         if f:
             cases.add(f["case_id"])
@@ -540,21 +568,22 @@ async def on_rule_change(run_key: str, event: dict) -> None:
                      + ([card["summary"], "If the bank rejects a request made under this reading, its reason corrects the run."] if by_patterns else []),
              unsure=["what the new document allows"] if unread else ["whether the pattern reading of the new document is complete"] if by_patterns else [],
              basis=doc["id"], banks=[event["bank"]], actor=event["bank"], detail={"card": card})
-    if not unread:      # the evidence a freeze needs may have changed: every open case at this bank looks again now, not at the next tick
-        for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN' AND banks LIKE ?", (run_key, f'%"{event["bank"]}"%')):
-            if c["case_id"] not in cases:
-                spawn(advance(run_key, c["case_id"]))
+    # every open case at this bank looks again now, not at the next tick: it waited while the rule was being read
+    for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN' AND banks LIKE ?", (run_key, f'%"{event["bank"]}"%')):
+        if c["case_id"] not in cases:
+            spawn(advance(run_key, c["case_id"]))
 
 
-async def _read_rule_again(run_key: str, event: dict, text: str, images: list) -> None:
+async def _read_rule_again(run_key: str, event: dict) -> None:
     """A replacement document no model could read is tried again (10 s to 4 min apart); on success the cases it touches move on."""
     doc = event["document"]
     for wait in (10, 30, 60, 120, 240):
         await asyncio.sleep(wait)
-        card = await extract_card(doc, text, images, {"run_key": run_key})
+        text, images = await _rule_text(doc)        # fetched again each time: the first failure may have been the file and not the model
+        card = await extract_card(doc, text, images, {"run_key": run_key}) if text.strip() or images else None
         if card is None:
             continue
-        db.run("UPDATE rule_overrides SET card=? WHERE run_key=? AND doc_id=?", (db.dumps(card), run_key, doc["id"]))
+        _store_rule(run_key, event, card, text)
         step(run_key, None, f"Read {doc['id']} on a later attempt", "rule card built for this run", basis=doc["id"], banks=[event["bank"]], detail={"card": card})
         for c in db.rows("SELECT DISTINCT case_id FROM freezes WHERE run_key=? AND bank=? AND status IN ('STARTING','ACTIVE','UNDER_REVIEW')", (run_key, event["bank"])):
             await advance(run_key, c["case_id"])
@@ -580,7 +609,10 @@ async def housekeeping() -> None:
                     spawn(_sync_clock(run_key, run["run_id"]))
                     spawn(_reconcile(run_key))
                 open_cases = [c["case_id"] for c in db.rows("SELECT case_id FROM cases WHERE run_key=? AND status='OPEN'", (run_key,))]
-                if left <= 2.0 and run["swept"] < 4:      # last call: close whatever is still open
+                if left <= 2.0 and (run["swept"] < 4 or (open_cases and time.time() - _last_tick.get(run_key, 0) >= 3)):
+                    # last call: close whatever is still open. Looked at every 3 s until nothing is, because a case may wait for an
+                    # answer that is due in time (engine._answer_in_time) and a close can fail on a bad connection.
+                    _last_tick[run_key] = time.time()
                     db.run("UPDATE runs SET swept=4 WHERE run_key=?", (run_key,))
                     for case_id in open_cases:
                         spawn(advance(run_key, case_id, force_close=True, last_call=True))
@@ -620,8 +652,7 @@ async def _sync_clock(run_key: str, run_id: str) -> None:
     note_city_time(run_key, found.get("at") or "", exact=True)
     if found.get("ends_at"):
         db.run("UPDATE runs SET ends_at=? WHERE run_key=? AND (ends_at IS NULL OR ends_at<>?)", (found["ends_at"], run_key, found["ends_at"]))
-    if found.get("status") == "ENDED":
-        await catch_up(run_key)
+    await catch_up(run_key, routine=found.get("status") != "ENDED")
 
 
 async def _deliver(run_key: str) -> None:
@@ -677,6 +708,12 @@ async def recover() -> None:
                     f"{unsent} action(s) were not yet delivered",
                     handled=f"events resumed and fetched from the city's inbox in {time.time() - began:.1f} s; "
                             "every action keeps its key, so nothing is sent twice")
+    for e in db.rows("SELECT e.run_key, e.payload FROM events e JOIN runs r USING (run_key) WHERE e.kind='RULE_CHANGE' AND e.status='done' AND r.status='RUNNING' AND r.city=?", (tag,)):
+        event = db.loads(e["payload"], {})
+        kept = db.row("SELECT card FROM rule_overrides WHERE run_key=? AND doc_id=?", (e["run_key"], event["document"]["id"]))
+        card = db.loads((kept or {}).get("card"), {})
+        if card.get("unread") or card.get("read_by") == "patterns":      # the task that was to read it again ended with the old process
+            spawn(_read_rule_again(e["run_key"], event))
     for e in db.rows("SELECT run_key, n FROM events WHERE status IN ('new','working') ORDER BY run_key, n"):
         db.run("UPDATE events SET status='new' WHERE run_key=? AND n=?", (e["run_key"], e["n"]))
         spawn(handle(e["run_key"], e["n"]))

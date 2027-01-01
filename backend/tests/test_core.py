@@ -65,7 +65,7 @@ def test_night_channel_only_in_night_hours():
     assert rules.plan_freeze(policy, 20000, ALL, "23:40").channel == "NIGHT"
     assert rules.plan_freeze(policy, 20000, ALL, "02:00").channel == "NIGHT"
     assert rules.plan_freeze(policy, 20000, ALL, "23:10").channel is None
-    assert rules.plan_freeze(policy, 20000, ALL, "23:10", {"WRONG_CHANNEL"}).channel == "NIGHT"   # the bank's answer wins
+    assert rules.plan_freeze(policy, 20000, ALL, "23:10", {"WRONG_CHANNEL:NONE"}).channel == "NIGHT"   # the bank's answer wins
 
 
 class FakeCity:

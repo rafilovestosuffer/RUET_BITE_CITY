@@ -1,7 +1,18 @@
 # HANDOFF (updated 2027-01-01 10:58 Asia/Dhaka)
 
 ## Current focus
-**BLOCKER (found 12:02): the deployed service runs commit aed2dfe of 10:52.** Deployed at
+**14:40: the engine review and the simulated-city tests are pushed (Rafi: "now u can push").** What and why: DECISION_LOG D25-D29, `docs/VERIFICATION.md` rows 46-86,
+`docs/TESTING.md`. 434 unit checks and 76 simulated nights pass; test-7 and test-8 on the Test Runner as before (3 s per city minute, final code; 9 s on the code of 13:30).
+Not done: this code in a live run on PostgreSQL, on the deployed service, with the Evaluator. Last push before 15:55. After each push: approve the deployment on Railway
+if it waits, then `tools/check_deployed.py`.
+
+**Deploys, state at 12:43 (replaces the 12:02 blocker below):** live commit is 86745a2, which contains everything up to 82d9f1f.
+Pushes by smasim825 deploy in about 30 s; pushes by rafilovestosuffer get no 'deploying' status and are cancelled (red cross) when a
+newer commit deploys. Likely cause: Railway holds them for approval because that GitHub account is not linked to a member of the Railway
+project (not confirmed in the dashboard). Fix: a Railway project admin invites Rafi, who links GitHub; until then approve the newest
+waiting deployment by hand. After the last push before 16:00, check that the newest commit has a green tick. `CITY_URL` is still localhost.
+
+(old) **BLOCKER (found 12:02): the deployed service runs commit aed2dfe of 10:52.** Deployed at
 https://golden-hour-production-7913f8fe.up.railway.app (event API: that address + `/events`). GitHub shows a Railway
 deployment record for every push, but the last one that reached "success" is aed2dfe (10:56:59); all 35 later ones,
 starting with 1ff26a5 of 10:56:47, are still "in_progress". Nothing pushed since then is live (no fault-tolerance work, no
@@ -48,8 +59,7 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
 - Ordinary-question and spam paths have not been exercised by any D-case.
 - UX plan (`C:\Users\Rafi\.claude\plans\we-are-really-suffering-foamy-swing.md`): all steps done except "last city event" on the
   admin overview, which was dropped (the line "R-x has started" under the top bar already shows that events arrive).
-- `tools/build_demo_data.py` fails since the money-breakdown change: `explain.money_breakdown` raises KeyError 'amount' on the
-  demo seed's transfers. The committed demo data (older) still works; its Messages page is empty. Fix the seed before a rebuild.
+- (fixed 13:14) `tools/build_demo_data.py` runs again; the demo data was rebuilt with the plan of each case and a filled Messages page.
 - Seen in the panel, not looked into: some cases of R-41 show LLM cost $0.00 (K-3, K-4) although a message was read.
 
 ## In flight
@@ -125,3 +135,9 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   RECOVERED + RELEASE_REFUSED, D3 REJECTED, D6 RECOVERED 85,000 with the relative's message joined. **Without any model**:
   D5 RELEASED (after the source-of-money fix), D12, D7, D8, D9, D3 as with the model; D6 PARTIAL (scanned police report).
   Not verified: any of this on Postgres, at 9 s per city minute, or on the deployed service.
+- 12:50 review session (DECISION_LOG D24): no pull request exists in this repository or in the teammates' copies; smasim825's redesign was
+  pushed straight to main, reviewed, kept and corrected in 0800df2 (pushed 12:46, 80 unit tests pass). **0800df2, 963be1c and 96f942e
+  are NOT live**: Railway still serves 86745a2 and holds them as "in_progress"; they need an approval in the dashboard or the next
+  deploying push. Until then the live demo mode carries no "demo" mark and a bank's page can read "100% frozen" beside missing money.
+- 13:51 review session (GPT's review checked claim by claim): 10 reported defects reproduced and fixed, 7 more found in live runs and by reading, then a second
+  reader found 16 points in the fixes, all fixed. New: `core/plan.py` and "The plan" on the case page. The demo data builder works again.

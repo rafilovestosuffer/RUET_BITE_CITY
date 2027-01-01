@@ -67,6 +67,12 @@ def message(run, case, when, bank, name, text):
            (run, mid, bank, "CU-" + mid[2:], name, "[]", text, when, case))
 
 
+def waiting(run, case, kind, account, amount, due):
+    """A request the bank still has: the case's plan names it."""
+    db.run("INSERT INTO actions (idem, run_key, case_id, type, body, status, ready_at, created) VALUES (?,?,?,?,?,?,?,?)",
+           (f"{run}:{case}:{kind}:{account}", run, case, kind, db.dumps({"type": kind, "account_id": account, "amount": amount}), "SENT", due, NOW))
+
+
 def save_case(run, case, kind, opened, bank, banks, headline, *, stolen=0, frozen=0, escaped=0, outcome=None, closed=None, urgent=0, unsure=0,
               nodes=(), edges=(), transfers=None, linked=(), to_caller=None, to_bank=None):
     db.run("INSERT INTO cases (run_key, case_id, kind, status, outcome, bank, banks, stolen, frozen, escaped, urgent, unsure, headline, opened_at, closed_at,"
@@ -121,6 +127,7 @@ def theft(run, case, opened, customer, victim, text, seeds, accounts, headline, 
             step(run, case, at(opened, 1), f"Asked {b} to approve a freeze of {tk(amount)} on {a['id']}", "waiting (8 city minutes)",
                  [f"{rule} needs an approval above its limit before the request is sent."] + why, n["via"] + [a["id"]], rule, banks=[b])
             if a["approval"] == "WAITING":
+                waiting(run, case, "ESCALATE", a["id"], amount, at(opened, 9))
                 continue
             step(run, case, at(opened, 8), f"Approval for {tk(amount)} on {a['id']}", "approved", evidence=[a["approval"]], banks=[b], actor="bank")
         fid, t0 = f"FZ-{nxt('freeze')}", 9 if a.get("approval") else 1
@@ -130,6 +137,7 @@ def theft(run, case, opened, customer, victim, text, seeds, accounts, headline, 
              why + [f"Amount: only the stolen money traced into this account ({tk(n['resting'])} resting), not its balance.", f"Rule: {rule} is in force at {b} today."],
              proof, rule, a.get("unsure", ()), [b], detail={"pattern": pattern, "plan": {"kind": kind, "parts": [amount], "channel": None}})
         if status == "REQUESTED":   # the bank has not answered: the service stores no freeze yet
+            waiting(run, case, "REQUEST_FREEZE", a["id"], amount, at(opened, t0 + 6))
             continue
         db.run("INSERT INTO freezes (run_key, freeze_id, case_id, account_id, bank, amount, kind, status, basis, evidence, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                (run, fid, case, a["id"], b, amount, kind, status, rule, db.dumps(proof), at(opened, t0 + 6)))
@@ -217,7 +225,7 @@ def seed():
     save_case(run, "C-5", "THEFT", at("17:21"), "BCB", ["BCB"], "A shop purchase reported as theft; nothing was frozen", stolen=8500, outcome="REJECTED", closed=at("17:22"),
               nodes=[dict(account="BC-1002", bank="BCB", hop=1, received=8500, resting=8500, moved=0, cash_out=0, frozen=0, decision="NO_FREEZE", via=["TX-5140"])],
               edges=[{"ref": "TX-5140", "from": "BC-3390", "from_bank": "BCB", "to": "BC-1002", "to_bank": "BCB", "amount": 8500, "at": at("16:48")}],
-              transfers={"TX-5140": dict(from_account="BC-3390", from_bank="BCB")}, to_caller="This is a purchase you made yourself, so no money was frozen. Please talk to the shop.")
+              transfers={"TX-5140": dict(ref="TX-5140", from_account="BC-3390", from_bank="BCB", to_account="BC-1002", to_bank="BCB", amount=8500, at=at("16:48"))}, to_caller="This is a purchase you made yourself, so no money was frozen. Please talk to the shop.")
     llm(run, "C-5", "read_message", 870, 131, 0.000271, 802)
     for cid, t, bank, acct, who, amount, outcome, says, why, result in (
         ("C-6", "17:48", "DOEL", "DW-5526", "Arif Chowdhury", 6000, "RELEASED", "My tuition pay is frozen since yesterday. I teach maths, a student's father sent it.",

@@ -170,7 +170,9 @@ def _library(run_key: str | None) -> list[dict]:
         "SELECT d.doc_id, d.issuer, d.title, d.effective, d.replaces, c.card FROM documents d JOIN rule_cards c USING (doc_id)")}
     if run_key:
         for o in db.rows("SELECT * FROM rule_overrides WHERE run_key=? ORDER BY at", (run_key,)):
-            docs.pop(o["withdrawn"], None)
+            gone = docs.pop(o["withdrawn"], None)
+            while gone and gone.get("replaces"):      # what the withdrawn document had replaced stays replaced: it does not come back into force
+                gone = docs.pop(gone["replaces"], None)
             doc = db.loads(o["document"], {})
             docs[o["doc_id"]] = {"doc_id": o["doc_id"], "issuer": doc.get("issuer", o["issuer"]), "title": doc.get("title", ""),
                                  "effective": doc.get("effective", ""), "replaces": doc.get("replaces") or o["withdrawn"],
@@ -205,12 +207,15 @@ class Policy:
     channel: dict | None = None
     activity: list = field(default_factory=list)
     activity_doc: str = ""
+    reading: str = ""               # a document that replaced one of the bank's rules in this run and is being read right now
 
 
 def policy_for(bank: str, city_date: str, run_key: str | None = None, barred: set[str] | None = None) -> Policy:
     p = Policy(bank=bank)
     for d in in_force(bank, city_date, run_key):
         card = d["card"]
+        if card.get("reading"):
+            p.reading = d["doc_id"]
         f = card.get("freeze") or {}
         basis = f.get("basis_to_cite") or d["doc_id"]
         if f.get("applies") and f.get("needs_trace") and basis not in (barred or set()):   # a fraud freeze always rests on a trace
@@ -257,6 +262,30 @@ def _in_hours(clock: str, start: str, end: str) -> bool:
     return (start <= clock < end) if start < end else (clock >= start or clock < end)
 
 
+def seconds_to_desk_change(policy: Policy, clock: str) -> float | None:
+    """City seconds until the bank's desk opens or closes (None when it has no such hour). `clock` is HH:MM:SS."""
+    hours = [_hour(policy.channel.get(k)) for k in ("from_time", "to_time")] if policy.channel else []
+    at = lambda text: sum(int(x) * unit for x, unit in zip(text.split(":"), (3600, 60, 1)))  # noqa: E731
+    return min(((at(hour) - at(clock)) % 86400 for hour in hours if hour), default=None)
+
+
+def _hour(text: str | None) -> str:
+    """An hour of a rule card as HH:MM: "23:30", "6:00", "11:30 PM", "11 pm", "24:00". Anything else is no hour at all ("")."""
+    m = re.fullmatch(r"\s*(\d{1,2})(?:[:.](\d{2}))?(?::\d{2})?\s*([ap])?\.?\s*(?:m\.?)?\s*", (text or "").lower())
+    if not m or int(m.group(1)) > 24 or int(m.group(2) or 0) > 59:
+        return ""
+    hour = int(m.group(1)) % 24
+    if m.group(3):
+        hour = hour % 12 + (12 if m.group(3) == "p" else 0)
+    return f"{hour:02d}:{m.group(2) or '00'}"
+
+
+def channel_at(policy: Policy, clock: str) -> str | None:
+    """The channel a bank wants at this hour (HH:MM), by its own document."""
+    ch = policy.channel
+    return (ch.get("value") or None) if ch and _in_hours(clock, _hour(ch.get("from_time")), _hour(ch.get("to_time"))) else None
+
+
 @dataclass
 class FreezePlan:
     ready: bool
@@ -294,12 +323,13 @@ def plan_freeze(policy: Policy, amount: int, have: set[str], clock: str, lessons
                 parts = [limit] * (amount // limit) + ([amount % limit] if amount % limit else [])
             else:
                 parts = [limit]
-        channel = None
-        ch = policy.channel
-        if ch and _in_hours(clock, ch.get("from_time", ""), ch.get("to_time", "")):
-            channel = ch.get("value") or None
-        if "WRONG_CHANNEL" in lessons:  # the bank told us our channel choice was wrong: flip it
-            channel = None if channel else ((ch or {}).get("value") or "NIGHT")
+        channel, ch = channel_at(policy, clock), policy.channel
+        # The bank refused a request for its channel: use the other one, but only while the hour still asks for the one it refused.
+        # A request that crossed the desk's closing hour on its way is refused too, and after the hour the clock's choice is right.
+        refused = {x.split(":", 1)[1] for x in lessons if x.startswith("WRONG_CHANNEL:")}
+        other = None if channel else ((ch or {}).get("value") or "NIGHT")
+        if (channel or "NONE") in refused and (other or "NONE") not in refused:
+            channel = other
         plan = FreezePlan(ready=not missing, basis=option["basis"], doc_id=option["doc_id"],
                           kind="TEMPORARY" if option.get("temporary") else "PERMANENT", needs=needs, missing=missing,
                           parts=parts, channel=channel, single_request=bool(option.get("one_request_per_account_per_case")),

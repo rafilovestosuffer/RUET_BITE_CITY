@@ -7,6 +7,9 @@ Idempotency-Key. This module finishes what that first attempt could not:
   stopped between the write and the request), is sent again with its stored body under its stored key. The bank
   either starts it now or returns the action it already started, so it can never exist twice. One quick attempt per
   pass, a growing pause between passes, and no giving up while the run can still use the answer.
+  Before each later attempt the request is checked against the facts of that minute (`engine.outdated`): if the bank certainly
+  never took it and its rule was withdrawn or the money has moved on, it is taken back and the case decides again. A request
+  that may have arrived is never replaced: only the same request under the same key is safe then.
 - `reconcile`: an action that was started but whose result never reached its case (a lost or failed result event)
   is read from the city and applied.
 
@@ -16,7 +19,7 @@ import logging
 import time
 from datetime import datetime
 
-from ..city.client import CityError, city
+from ..city.client import NOT_ARRIVED, CityError, city
 from ..config import bank_of_account
 from ..store import db
 from . import engine
@@ -84,16 +87,32 @@ async def _attempt(run_key: str, case_id: str, idem: str, last_call: bool) -> bo
         body = {k: v for k, v in stored.items() if k != "_key"}
         bank, what, failed = _bank(body), _what(row, body), row["tries"] or 0
         case = db.row("SELECT status FROM cases WHERE run_key=? AND case_id=?", (run_key, case_id))
-        if case and case["status"] != "OPEN" and not str(stored.get("_key") or "").startswith(KEPT_AFTER_CLOSE):
+        kept = str(stored.get("_key") or "").startswith(KEPT_AFTER_CLOSE) or (
+            row["type"] in ("ASK_CALLER", "ESCALATE") and engine._under_review({"run_key": run_key, "case_id": case_id}))
+        if case and case["status"] != "OPEN" and not kept:
             # the case was decided without this request (closed, or found to be no theft): it must not go out afterwards
             db.run("UPDATE actions SET status='FAILED', error='WITHDRAWN' WHERE idem=?", (idem,))
             _not_before.pop(idem, None)
             return False
         try:
+            stale = await engine.outdated(run_key, case_id, body) if row["status"] == "RETRY" and row["error"] in NOT_ARRIVED else ""
+            if stale == engine.RULE_BEING_READ and not last_call:
+                _not_before[idem] = time.time() + 2
+                return False
+            if stale:
+                db.run("UPDATE actions SET status='FAILED', error='WITHDRAWN' WHERE idem=?", (idem,))
+                _not_before.pop(idem, None)
+                failure(run_key, case_id, bank, "waiting request was out of date", f"{what} under {body.get('basis')}: {stale}",
+                        handled="not sent; the case decided again on the facts of that minute")
+                step(run_key, case_id, f"Withdrew {what} before it was sent again", stale,
+                     reasons=[f"The bank was down and never took it ({row['error']}). In the meantime {stale}, so the request as written would be wrong.",
+                              "The case is decided again now, with the rule in force and the money that is left."],
+                     basis=body.get("basis"), banks=[bank] if bank else None, detail={"body": body})
+                return True
             started = await city.start_action(engine._run_id(run_key), case_id, body, idem)
         except CityError as exc:
             if transient(exc) and exc.code not in OVER and not last_call:
-                db.run("UPDATE actions SET status='RETRY', tries=tries+1, error=? WHERE idem=?", (exc.code, idem))
+                db.run("UPDATE actions SET status='RETRY', tries=tries+1, error=? WHERE idem=?", (engine.kept_error(row, exc), idem))
                 _not_before[idem] = time.time() + _spm(run_key) * min(failed + 1, 3)   # 1, 2, then 3 city minutes
                 return False
             db.run("UPDATE actions SET status='FAILED', tries=tries+1, error=? WHERE idem=?", (exc.code, idem))

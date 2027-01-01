@@ -46,6 +46,9 @@ def drills_allowed() -> bool:
     return city_is_local() or db.get_setting("drills_on_this_city") == city_tag()
 
 
+NOT_ARRIVED = ("BANK_UNAVAILABLE", "SLOW_DOWN")     # answers that say the request did not happen (API.md section 8); any other failure leaves it open
+
+
 class CityError(Exception):
     def __init__(self, status: int, code: str, message: str = "", body: dict | None = None):
         super().__init__(f"{status} {code}: {message}")
@@ -89,12 +92,14 @@ class City:
         if idem:
             headers["Idempotency-Key"] = idem
         last: Exception | None = None
+        unclear = ""        # the first try that may have reached the other side: a later "the bank is down" does not undo it
         for attempt in range(tries):
             await self._wait_turn(path)
             try:
                 r = await self._http.request(method, f"{url}/v1{path}", json=json, headers=headers)
             except httpx.HTTPError as exc:  # network trouble: outcome unknown, safe to retry with the same key
                 last = CityError(0, "NETWORK", str(exc))
+                unclear = unclear or "NETWORK"
                 await asyncio.sleep(0.4 * (attempt + 1))
                 continue
             if r.status_code < 300:
@@ -109,8 +114,13 @@ class City:
             if not retryable:
                 raise err
             last = err
+            if err.code not in NOT_ARRIVED:
+                unclear = unclear or err.code
             await asyncio.sleep(0.25 if r.status_code == 429 else 0.5 * (attempt + 1))
-        raise last or CityError(0, "UNKNOWN")
+        last = last or CityError(0, "UNKNOWN")
+        if unclear and last.code in NOT_ARRIVED:
+            last = CityError(last.status, unclear, last.message, last.body)
+        raise last
 
     # ---- documents -------------------------------------------------------------------------
     async def documents(self, run_id: str | None = None) -> list[dict]:
@@ -187,8 +197,13 @@ class City:
 
     # ---- cases -----------------------------------------------------------------------------
     async def reply(self, run_id: str, message_id: str, text: str) -> dict:
-        return await self.call("POST", f"/runs/{run_id}/messages/{message_id}/reply", json={"message": text},
-                               idem=f"reply-{run_id}-{message_id}")
+        try:
+            return await self.call("POST", f"/runs/{run_id}/messages/{message_id}/reply", json={"message": text},
+                                   idem=f"reply-{run_id}-{message_id}")
+        except CityError as exc:
+            if exc.code == "KEY_REUSED":        # answered before a stop, in other words: the first answer stands
+                return {}
+            raise
 
     async def open_case(self, run_id: str, message_ids: list[str]) -> str:
         found = await self.call("POST", f"/runs/{run_id}/cases", json={"message_ids": message_ids},
@@ -213,7 +228,8 @@ class City:
                          report_to_bank: str, evidence: list[str]) -> dict:
         body = {"outcome": outcome, "message_to_caller": message_to_caller, "report_to_bank": report_to_bank,
                 "evidence": evidence}
-        return await self.call("POST", f"/runs/{run_id}/cases/{case_id}/close", json=body, idem=f"close-{run_id}-{case_id}")
+        return await self.call("POST", f"/runs/{run_id}/cases/{case_id}/close", json=body,
+                               idem=f"close-{run_id}-{case_id}-{hashlib.sha1(repr(sorted(body.items())).encode()).hexdigest()[:10]}")
 
 
 city = City()

@@ -94,6 +94,12 @@ def overview(run: str | None = None, _: dict = Depends(admin_only)) -> dict:
         banks.append({**b, "officers": {o["status"]: o["c"] for o in officers}, "cases": cases["c"], "open": cases["open"] or 0, "failures": failed})
     totals = db.row(f"SELECT COUNT(*) AS cases, SUM(CASE WHEN status='OPEN' THEN 1 ELSE 0 END) AS open, COALESCE(SUM(stolen),0) AS stolen, COALESCE(SUM(frozen),0) AS frozen,"
                     f" COALESCE(SUM(escaped),0) AS escaped FROM cases {where}", args)
+    # what is frozen now: a closed case's own figure is history, a freeze of it can have been released since (views.frozen_now)
+    of_run = "AND c.run_key=?" if where else ""
+    held = db.row("SELECT COALESCE(SUM(f.amount),0) AS now FROM freezes f JOIN cases c ON c.run_key=f.run_key AND c.case_id=f.case_id"
+                  f" WHERE c.status='CLOSED' AND c.frozen>0 AND f.kind='PERMANENT' AND f.status IN ('ACTIVE','UNDER_REVIEW') {of_run}", args)["now"]
+    still_open = db.row(f"SELECT COALESCE(SUM(c.frozen),0) AS now FROM cases c WHERE c.status='OPEN' {of_run}", args)["now"]
+    totals["frozen"] = held + still_open
     cost = db.row(f"SELECT COALESCE(SUM(cost),0) AS c, COUNT(*) AS n FROM llm_calls {where}", args)
     events = db.row(f"SELECT COUNT(*) AS c, SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) AS errors, SUM(CASE WHEN status IN ('new','working') THEN 1 ELSE 0 END) AS waiting FROM events {where}", args)
     url, key = city_settings()
