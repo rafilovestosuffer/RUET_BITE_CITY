@@ -87,6 +87,8 @@ def ingest(event: dict) -> tuple[str, int] | None:
 
 async def catch_up(run_key: str, gap: bool = False) -> int:
     """Fetch from the city every event we do not hold (after a restart, or when a number was skipped: `gap`)."""
+    if gap:
+        await asyncio.sleep(1.5)     # events sent together can arrive in any order: fetch only what is still missing after a moment
     run = db.row("SELECT * FROM runs WHERE run_key=?", (run_key,))
     held = {r["n"] for r in db.rows("SELECT n FROM events WHERE run_key=?", (run_key,))}
     after = 0
