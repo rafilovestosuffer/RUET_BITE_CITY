@@ -119,3 +119,9 @@ Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-trans
   once; 19 tests in `backend/tests/test_vague_reports.py`. Replays R-65 to R-77 ran on throw-away backends (not in Postgres). Not
   done: a run at 9 s per city minute, and the lifting of a freeze for the wrong payment in a live run (unit test only). The local
   backend on port 9000 needs a restart to run this code.
+- 12:44 comparison session, regression after its changes, on a throw-away backend (SQLite, 2 s per city minute; records printed
+  by `tools/run_problem.py`, kept in the session scratch folder, not in Postgres). **With the model**: test-8 ends with the
+  same eight outcomes and the same eleven freezes as R-51 (3 RECOVERED, 2 PARTIAL, 3 RELEASE_REFUSED), D5 RELEASED, D7
+  RECOVERED + RELEASE_REFUSED, D3 REJECTED, D6 RECOVERED 85,000 with the relative's message joined. **Without any model**:
+  D5 RELEASED (after the source-of-money fix), D12, D7, D8, D9, D3 as with the model; D6 PARTIAL (scanned police report).
+  Not verified: any of this on Postgres, at 9 s per city minute, or on the deployed service.
