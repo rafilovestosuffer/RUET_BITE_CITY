@@ -50,13 +50,14 @@ async function shell(links, active, title, subtitle) {
     h("option", { value: "" }, "All runs"), runs.map(r => h("option", { value: r.run_key, selected: r.run_key === session.run },
       `${r.run_id} \u00b7 ${r.status.toLowerCase()} \u00b7 ${r.starts_at ? clock(r.starts_at) : "connecting"} \u00b7 first seen ${ago(r.first_seen)}`)));
   const content = h("div", {});
+  const live = runs.filter(r => r.status === "RUNNING").map(r => chip(`${r.run_id} live \u00b7 city time ${clock(r.city_now)} \u00b7 ${Math.max(0, Math.round(r.minutes_left))} city min left`, "good"));
   app.replaceChildren(h("div", { class: "shell" },
     h("div", { class: "side" }, h("div", { class: "logo" }, "Golden Hour"),
       h("div", { class: "sub" }, session.user.role === "admin" ? "Admin panel" : (BANKS[session.user.bank_id] || "") + " portal"),
       links.map(([href, text]) => h("a", { href, class: href === active ? "on" : "" }, text)),
       h("div", { class: "who" }, session.user.email, h("br"), h("a", { style: "padding:0;color:#fff", onclick: () => { session.clear(); location.hash = "#/login"; route(); } }, "Sign out"))),
     h("div", { class: "main" }, h("div", { class: "top" }, h("div", {}, h("h1", {}, title), h("div", { class: "soft" }, subtitle || "")),
-      h("div", { class: "runpick" }, "Run", pick)), content)));
+      h("div", { class: "runpick" }, live, "Run", pick)), content)));
   return content;
 }
 

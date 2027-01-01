@@ -13,7 +13,7 @@ from ..city.client import CityError, city
 from ..privacy.redact import scrub
 from ..store import db
 from . import explain
-from .records import city_now, failure, load_case, new_case, save_case, step
+from .records import city_now, failure, load_case, save_case, step
 from .rules import ACCOUNT_CHECK, APPROVAL, POLICE_REPORT, STATEMENT, TRACE, plan_freeze, policy_for, usual_activity
 from .trace import LIVE, Holding, assess, trace
 from .understand import read_file, read_statement

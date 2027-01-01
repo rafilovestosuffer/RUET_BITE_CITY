@@ -8,7 +8,7 @@ import time
 from ..city.client import CityError, city, city_tag
 from ..store import db
 from . import engine, explain
-from .records import city_now, failure, load_case, new_case, note_city_time, save_case, step
+from .records import failure, load_case, new_case, note_city_time, save_case, step
 from .rulecards import extract_card
 from .files import pdf_to_text_or_images
 from .understand import read_message

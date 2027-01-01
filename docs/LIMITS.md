@@ -10,5 +10,5 @@
 | One instance | Host failure | Restart resumes from PostgreSQL and the city's inbox; events sent meanwhile are re-sent by the city | Second instance with a leader lock on the worker; the event API is already stateless |
 | The city clock is estimated between events | Long silences | Estimate = last event time + real time at the run's speed | Read `GET /runs/{run}` before time-critical steps |
 | Name-and-amount match for second callers | Two thefts of the same amount from people with the same name | They would be joined into one case | Ask the second caller for the bank and time before joining |
-| Identity by one-time code is not built | A non-owner asks for a release or for details | Refused with a safe text; nothing is revealed | `SEND_CODE` + `ONE_TIME_CODE` + `RECENT_ACTIVITY`, with the 72-hour SIM rule of City Notice 2 |
+| Identity is checked only for release requests | A non-owner asks for details of an account | Release requests from a non-owner go through code + recent activity (with the 72-hour SIM rule); requests for details are always refused with a safe text | Run the same full check before sharing details with a proven owner on another login |
 | LLM provider outage or empty credit | During a run | Fallback model, then keyword reading and template texts; scans are marked "not read" | A second key on another gateway |

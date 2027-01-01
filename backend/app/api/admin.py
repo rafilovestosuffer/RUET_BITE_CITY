@@ -9,6 +9,8 @@ from pydantic import BaseModel
 from ..auth import admin_only, check_password, current_user, hash_password, make_token
 from ..city.client import CityError, city, city_settings
 from ..config import BANKS
+from ..core.engine import minutes_left
+from ..core.records import city_now
 from ..store import db
 from .views import case_detail, case_rows
 
@@ -62,7 +64,11 @@ def me(user: dict = Depends(current_user)) -> dict:
 
 @router.get("/runs")
 def runs(user: dict = Depends(current_user)) -> list[dict]:
-    return db.rows("SELECT run_key, run_id, status, starts_at, ends_at, spm, last_n, first_seen FROM runs ORDER BY first_seen DESC LIMIT 30")
+    found = db.rows("SELECT run_key, run_id, status, starts_at, ends_at, spm, last_n, first_seen FROM runs ORDER BY first_seen DESC LIMIT 30")
+    for r in found:
+        if r["status"] == "RUNNING":
+            r["city_now"], r["minutes_left"] = city_now(r["run_key"]), round(minutes_left(r["run_key"]), 1)
+    return found
 
 
 @router.get("/admin/overview")
