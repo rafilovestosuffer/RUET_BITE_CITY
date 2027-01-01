@@ -3,6 +3,13 @@
 Team CUET_AL_Masaar. Onsite build 2027-01-01, 08:30-13:00 and 14:30-16:00 (Asia/Dhaka). After 16:00 the deployed
 version may be restarted but not changed. Repo: https://github.com/rafilovestosuffer/RUET_BITE_CITY (push after every step).
 
+## HARD RULE: no commit and no push from 13:00 to 14:30 (Asia/Dhaka) on 2027-01-01
+The break between the two build sessions. In that window no `git commit`, no `git push`, no merge, no amend, no tag
+push, from any session, agent or teammate, for any reason. Every push redeploys the service on Railway. Keep the
+changes in the working tree and commit at 14:30 or later. The hooks `.git/hooks/pre-commit`, `pre-merge-commit` and
+`pre-push` refuse in that window; never pass `--no-verify`, and never edit, remove or bypass these hooks.
+Source: `tools/git-hooks/no-break-commits.sh` (install on another clone with `sh tools/git-hooks/install.sh`).
+
 ## What it is
 A SaaS middleware between customers and five banks (BCB, DOEL, NEON, OHB, SKY). Byte City (Test Runner on
 `localhost:12027`, later the online Evaluator) sends events to `POST /events`; the backend calls the city API to
