@@ -12,6 +12,7 @@ from ..city.client import CityError, city, city_settings, start_drill
 from ..config import BANKS
 from ..core.engine import minutes_left
 from ..core.records import city_now, failure
+from ..llm import gateway
 from ..store import db
 from .views import case_detail, case_rows
 
@@ -227,6 +228,35 @@ async def check_city(_: dict = Depends(admin_only)) -> dict:
         return {"ok": True, "documents": page.get("total")}
     except CityError as exc:
         return {"ok": False, "error": exc.code, "message": exc.message or "The city did not answer."}
+
+
+@router.get("/admin/ready")
+async def ready(_: dict = Depends(admin_only)) -> dict:
+    """Everything a run needs, checked in one go before it starts: database, city, rule cards, model, credit."""
+    checks: list[dict] = []
+
+    def note(what: str, ok: bool, detail: str) -> None:
+        checks.append({"what": what, "ok": ok, "detail": detail})
+
+    note("Database", db.IS_POSTGRES, "PostgreSQL answers" if db.IS_POSTGRES else "SQLite: records would not survive a new deployment")
+    try:
+        page = await city.call("GET", "/documents?limit=1", tries=2)
+        note("City connection", True, f"{page.get('total')} bank documents readable at {city_settings()[0]}")
+    except CityError as exc:
+        note("City connection", False, f"{exc.code}: {exc.message or 'the city did not answer'}")
+    cards = db.row("SELECT COUNT(*) AS c FROM rule_cards")["c"]
+    note("Rule cards", cards > 0, f"{cards} bank documents prepared")
+    began = time.time()
+    answer = None if gateway.breaker_open() else await gateway.ask_json(
+        "ready_check", "Return the JSON object asked for.", f"Set ok to true. ({int(began)})",
+        {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"], "additionalProperties": False}, max_tokens=100)
+    note("Model", bool(answer), f"answered in {time.time() - began:.1f} s" if answer else
+         "no answer: messages would be read by keyword rules and closing texts come from templates")
+    left = await gateway.credit_left()
+    note("Model credit", left is None or left > 0.5, "the provider reports no limit" if left is None else f"{left:.2f} USD left on the key")
+    last = db.row("SELECT MAX(received) AS at FROM events")["at"]
+    note("Events", True, f"last event received {int(time.time() - last)} s ago" if last else "no event received yet")
+    return {"ok": all(c["ok"] for c in checks), "checks": checks}
 
 
 class Drill(BaseModel):

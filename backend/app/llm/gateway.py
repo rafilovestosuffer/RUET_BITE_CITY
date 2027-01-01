@@ -109,6 +109,19 @@ async def ask_json(purpose: str, system: str, user: str | list, schema: dict, *,
     return None
 
 
+async def credit_left() -> float | None:
+    """What is left on the provider key, in USD; None if it cannot be told (no key, no limit set, provider unreachable)."""
+    if not OPENROUTER_API_KEY:
+        return None
+    try:
+        r = await _http.get("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"},
+                            timeout=httpx.Timeout(8.0, connect=5.0))
+        left = (r.json().get("data") or {}).get("limit_remaining")
+        return round(float(left), 2) if left is not None else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def case_cost(run_key: str, case_id: str) -> float:
     found = db.row("SELECT COALESCE(SUM(cost),0) AS c FROM llm_calls WHERE run_key=? AND case_id=?", (run_key, case_id))
     return round(found["c"], 6) if found else 0.0
