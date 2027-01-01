@@ -225,7 +225,7 @@ def judge_file(read: dict, s: dict) -> tuple[str, str]:
         return "CONTRADICTORY", (f"It names {', '.join(named)} but gives {amount:,} Tk; the bank records show "
                                  f"{sum(amounts_by_ref[r] for r in named):,} Tk for that. It is not used.")
     if not amount and read.get("kind") == "POLICE_REPORT":
-        return "INCOMPLETE", "It names the transfer but gives no amount; a police report must match both (NB-M03 1.3), so it is not used."
+        return "INCOMPLETE", "It names the transfer but gives no amount; a police report must match the bank records in both the transfer and the amount, so it is not used."
     return "VERIFIED", "The transfer it names is in the bank records" + (" and its amount matches." if amount else "; it gives no amount.")
 
 
@@ -519,11 +519,18 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
             why = [note + "The account is watched and the caller is asked again; a freeze still needs the evidence the rule asks for."] + why
             decision = "WATCH" if not (decision == "NO_FREEZE" and judged["verdict"] == "HONEST" and not judged["suspicious"]) else decision
             memo["correction"] = fix["id"]
+        else:
+            # used and shown, also where it does not change the decision: the record says why, and the step is flagged for a person
+            why = [note + f"Decision kept ({decision.replace('_', ' ').lower()}): the evidence on this account is clear enough that a "
+                          "correction about a similar account does not change it. It is flagged for an officer to look at."] + why
+            memo["correction"], memo["correction_kept"] = fix["id"], True
     unsure = []
     if judged["assumed_empty_before"]:
         unsure.append(f"{h.bank} is not connected: its balance is hidden, so we assume the account was empty before")
     if judged["verdict"] == "UNCLEAR":
         unsure.append("whether this account holder is part of the theft")
+    if memo.pop("correction_kept", False):
+        unsure.append(f"an officer corrected a similar decision (correction #{memo['correction']}); this one was kept and should be looked at")
     signs = len(judged["suspicious"])
     if decision == "NO_FREEZE":
         sure = "high" if len(judged["honest"]) >= 2 and not signs else "medium"
@@ -549,6 +556,7 @@ async def _decide_and_freeze(case: dict, h: Holding, now: str, closing: bool) ->
                  {"NO_FREEZE": "not frozen", "WATCH": "watched, not frozen", "FREEZE": "nothing left to freeze here"}[decision]
                  if not (decision == "FREEZE" and closing and want > 0) else "too late in the run to start a freeze",
                  reasons=why, evidence=list(h.inflows) + [h.account_id], unsure=unsure, banks=[h.bank],
+                 basis="CN-02" if decision == "FREEZE" else "CN-03",     # how much to check (CN-02 s.3); signs and honest receivers (CN-03)
                  detail={"received": h.received, "resting": h.resting, "moved": h.moved, "cash_out": h.cash_out, "signals": judged, "pattern": pattern,
                          "signs": sign_names})
         return memo
@@ -837,7 +845,9 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
         answered = [v for k, v in s.get("asked", {}).items() if k in ("TRANSACTION_ID", "AMOUNT_AND_TIME")]
         waiting = "PENDING" in answered or "LATER" in answered      # LATER: a CALLER_UPDATE may still come
         if force_close or (len(answered) == 2 and not waiting) or (s.get("unknown_refs") and answered and not waiting):
-            await close(case, "REJECTED", ["No transfer matching the report exists in the bank records.",
+            in_time = (len(answered) == 2 and not waiting) or bool(s.get("unknown_refs"))
+            await close(case, "REJECTED", ["No transfer matching the report exists in the bank records." if in_time else
+                                           "The run ended before the transfer could be identified: the caller named none, and their answer had not arrived.",
                                            "Without a transfer there is nothing to trace and no rule allows a freeze."],
                         unsure=["whether a theft happened at all"])
             return
@@ -898,9 +908,19 @@ async def advance_theft(case: dict, closing: bool = False, force_close: bool = F
     settled = not waiting and temporary == 0 and unresolved == 0
     first_hop_honest = all(n.get("decision") == "NO_FREEZE" for n in s["map"]["nodes"] if n["hop"] == 1) and bool(s["map"]["nodes"])
     if first_hop_honest and not waiting and permanent == 0 and temporary == 0:
+        paid_before = any(text.startswith(("the sender had paid", "the sender and this account dealt"))
+                          for memo in s.get("accounts", {}).values() if memo.get("hop") == 1 for text in memo.get("honest", []))
+        if s.get("story") in THEFT_STORY and not paid_before:
+            # City Notice 3: money taken by a trick is stolen money (1.1), and an honest seller's money is still not frozen (section 3)
+            await close(case, "LOST", ["The caller describes a theft, and the transfer is in the bank records.",
+                                       "The money went to an honest, established receiver that this customer had never paid before.",
+                                       "An honest seller's money is not frozen even when the buyer's money was stolen (City Notice 3, section 3), "
+                                       "so none of it could be saved through a freeze."],
+                        unsure=["who used the customer's account or talked them into the payment"], basis="CN-03")
+            return
         await close(case, "REJECTED", ["The account that received the transfer is an honest, established receiver.",
                                        "Nothing in the records supports a theft, so nothing was frozen."],
-                    unsure=["whether the caller and the receiver have a private dispute"])
+                    unsure=["whether the caller and the receiver have a private dispute"], basis="CN-03")
         return
     if force_close and not last_call and any(a["type"] in ("REQUEST_FREEZE", "CONFIRM_FREEZE") for a in waiting):
         save_case(case)      # a bank is still answering: wait for the final sweep so the outcome is the true one
@@ -1078,7 +1098,17 @@ async def advance_release(case: dict, closing: bool = False, force_close: bool =
 
 # ---- closing ----------------------------------------------------------------------------------
 
-async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] | None = None, evidence: list[str] | None = None) -> None:
+def _basis_of(case: dict) -> str:
+    """The document a case's outcome rests on: the rule of its freeze, else the City Notice that governs the kind of decision."""
+    held = db.row("SELECT basis FROM freezes WHERE run_key=? AND case_id=? AND basis IS NOT NULL AND basis<>'' ORDER BY freeze_id LIMIT 1",
+                  (case["run_key"], case["case_id"]))
+    if held:
+        return held["basis"]
+    return (case["state"].get("freeze") or {}).get("basis") or ("CN-02" if case["kind"] == "RELEASE" else "CN-03")
+
+
+async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] | None = None, evidence: list[str] | None = None,
+                basis: str | None = None) -> None:
     run_key, case_id = case["run_key"], case["case_id"]
     if case["status"] != "OPEN":
         return
@@ -1104,7 +1134,7 @@ async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] 
                 frozen=permanent, escaped=cash,
                 urgent=1 if outcome in ("REJECTED", "DUPLICATE") and (permanent or temporary) else 0)   # a freeze we could not lift stays flagged
     step(run_key, case_id, f"Closed the case: {outcome}", to_caller[:400], reasons=reasons, evidence=evidence, unsure=unsure or [],
-         banks=case["banks"], detail={"report_to_bank": to_bank})
+         basis=basis or _basis_of(case), banks=case["banks"], detail={"report_to_bank": to_bank})
     save_case(case)
 
 

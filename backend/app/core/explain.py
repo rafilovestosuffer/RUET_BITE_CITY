@@ -119,6 +119,8 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
     s = case["state"]
     lang = s.get("language", "en")
     owner = bool(s.get("caller_owns"))      # decided by code from the login or a passed identity check, never by the case type
+    if case["kind"] == "THEFT" and not s.get("transfers") and not s.get("speaks_for_someone_else"):
+        owner = True                         # no transfer was ever found: there is no account to protect, and "not yours" would be untrue
     if len(s.get("messages", [])) > 1 and not s.get("all_callers_own"):
         owner = False                        # one closing text may reach several callers: use the least privileged one
     facts = _facts(case, outcome, reasons, unsure)

@@ -214,6 +214,29 @@ def test_a_correction_changes_the_next_similar_decision_end_to_end_and_old_recor
     db.run("UPDATE case_steps SET detail=? WHERE id=?", (db.dumps({**detail, "signs": 1}), judged["id"]))     # as the first version stored it
     assert decide("K-3")["decision"] == "WATCH"
     assert load_case(run_key, "K-3") is not None
+    # a correction that does not change the decision is still used and shown, and the step is flagged for a person
+    db.insert("INSERT INTO corrections (bank, run_key, case_id, step_id, decision, pattern, reason_code, note, officer, at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+              ("NEON", run_key, "K-1", judged["id"], "FREEZE", detail["pattern"], "WRONG_RULE", "the circular applied, not the manual", "officer@neon.example", 1))
+    kept = decide("K-4")
+    assert kept["decision"] == "FREEZE" and kept.get("correction")
+    last = db.row("SELECT reasons, unsure, basis FROM case_steps WHERE run_key=? AND case_id='K-4' ORDER BY id DESC LIMIT 1", (run_key,))
+    assert "Decision kept" in last["reasons"] and "an officer corrected a similar decision" in last["unsure"]
+    assert last["basis"] == "CN-02"                                           # every decision step names the document it rests on
+
+
+def test_a_caller_whose_transfer_was_never_found_is_not_told_the_account_is_not_theirs():
+    from app.core import explain
+
+    run_key = "t:R-74:1"
+    db.run("INSERT INTO runs (run_key, city, run_id, gen, status, starts_at, ends_at, spm, first_seen) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
+           (run_key, "t", "R-74", 1, "RUNNING", at(0), "2027-01-02T00:00:00+06:00", 9, 0))
+    reasons = ["No transfer matching the report exists in the bank records."]
+    own = new_case(run_key, "K-1", "THEFT", "BCB", "C-1", {"language": "en", "transfers": {}, "messages": ["M-1"]}, "")
+    to_owner, _ = asyncio.run(explain.closing_texts(own, "REJECTED", reasons, [], use_model=False))
+    assert to_owner != explain.NOT_OWNER["en"] and "not yours" not in to_owner
+    other = new_case(run_key, "K-2", "THEFT", "BCB", "C-2", {"language": "en", "transfers": {}, "messages": ["M-2"], "speaks_for_someone_else": True}, "")
+    to_other, _ = asyncio.run(explain.closing_texts(other, "REJECTED", reasons, [], use_model=False))
+    assert to_other == explain.NOT_OWNER["en"]                                # someone reporting for another person still gets the safe text
 
 
 # ---- four situations for the tracer ---------------------------------------------------------------------
