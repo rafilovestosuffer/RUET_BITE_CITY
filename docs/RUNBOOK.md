@@ -18,6 +18,16 @@ Check it: `GET /health` shows how many runs are active and how many events are w
 failures** shows the steps continuing, and its tab **Failures** has one row "backend restarted in the middle of a run" per
 active run, with how many events were resumed and fetched and how long it took.
 
+Two things to know about the host (Railway):
+- **The Restart button ends the process with an error code, and `railway.json` allows 10 such restarts per deployment**
+  (`restartPolicyMaxRetries`; Railway's documentation says a deployment is marked Crashed after the limit). After the final
+  deployment, press Restart only a few times. On a paid plan the limit can be raised in `railway.json`.
+- **Every push to `main` builds and starts a new deployment.** Push in batches while testing the deployed service, make the
+  last push before 15:55, and push nothing after 16:00: a push then would change the deployed version.
+
+Before a run, admin -> **City connection** -> **Ready for a run?** checks the database, the city, the rule cards, the model
+and the credit left in one go. From outside: `python tools/check_deployed.py https://<domain>` (43 checks).
+
 ## Drills: break it on purpose and watch
 
 | Drill | How | What you should see |
@@ -26,7 +36,7 @@ active run, with how many events were resumed and fetched and how long it took.
 | Restart in the middle of a run | Admin -> **City connection** -> **Restart backend** | Failures: "backend restarted in the middle of a run"; re-sent events appear as "same event arrived twice ... ignored" |
 | The same event twice | Send any stored event again to `/events` with the city key | Answer `200 {"ok": true, "new": false}`; Failures: "same event arrived twice" |
 | All three in one run | `python tools/drill.py test-8 --spm 3 --restart-cmd "bash tools/restart_backend.sh"` (local) or without `--restart-cmd` (deployed: the host restarts it) | The script prints every case's outcome and every failure with what the service did |
-| No model | Start the backend without `OPENROUTER_API_KEY` and play `D1` | The message is read by keyword rules, the step says so under "unsure about", the case still closes |
+| No model | Admin -> **City connection** -> **Switch the model off for 60 seconds**, while a run plays | Messages are read by keyword rules and the step says so under "unsure about"; closing texts come from fixed templates; cases still close |
 
 Unit tests of the same paths: `backend/tests/test_resilience.py`.
 
