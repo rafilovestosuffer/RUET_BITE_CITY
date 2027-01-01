@@ -90,11 +90,12 @@ async def closing_texts(case: dict, outcome: str, reasons: list[str], unsure: li
                for f in db.rows("SELECT * FROM freezes WHERE run_key=? AND case_id=?", (case["run_key"], case["case_id"]))]
     to_bank = "\n".join(filter(None, [
         f"Case {case['case_id']} ({case['kind']}), banks involved: {banks}. Outcome: {outcome}.",
-        "Reasons: " + " ".join(reasons),
+        "Reasons: " + " | ".join(reasons),
         ("Transfers reported: " + "; ".join(f"{t['ref']} {t['amount']:,} Tk {t['from_account']} -> {t['to_account']}" for t in s.get("transfers", {}).values()))
         if s.get("transfers") else "",
         ("Accounts judged: " + " | ".join(accounts)) if accounts else "",
-        ("Freezes: " + " | ".join(freezes)) if freezes else "Freezes: none.",
+        ("Freezes: " + " | ".join(freezes)) if freezes else
+        (f"Freeze concerned: {s['freeze']['freeze_id']} on {s['freeze']['account_id']}, {s['freeze']['amount']:,} Tk." if s.get("freeze") else "Freezes: none."),
         ("Unsure about: " + "; ".join(unsure)) if unsure else "",
         f"Estimated LLM cost of this case: {case_cost(case['run_key'], case['case_id']):.5f} USD.",
         "Every step, with its evidence and the document behind it, is in the service's case record.",

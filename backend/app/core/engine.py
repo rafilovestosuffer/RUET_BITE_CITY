@@ -787,7 +787,10 @@ async def close(case: dict, outcome: str, reasons: list[str], unsure: list[str] 
     if case["status"] != "OPEN":
         return
     evidence = evidence or _all_evidence(case)
-    to_caller, to_bank = await explain.closing_texts(case, outcome, reasons, unsure or [])
+    # honesty when unsure: everything the engine was not certain about goes into the closing record
+    noted = [u for memo in case["state"].get("accounts", {}).values() for u in memo.get("unsure", [])]
+    unsure = list(dict.fromkeys((unsure or []) + noted))
+    to_caller, to_bank = await explain.closing_texts(case, outcome, reasons, unsure)
     try:
         await city.close_case(_run_id(run_key), case_id, outcome, to_caller, to_bank, evidence)
     except CityError as exc:
