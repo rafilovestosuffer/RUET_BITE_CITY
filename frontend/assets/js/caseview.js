@@ -81,7 +81,9 @@ function decisions(d, r, jump, onCorrect) {
     const s = n.reduced ? null : last.get(n.account), [state, text] = nodeState(n, r.pending);
     const sure = (s?.reasons || []).map(x => x.match(/^How sure: (\w+)(?:\s*\((.*)\))?\.?$/i)).find(Boolean);
     const why = s ? s.reasons.filter(x => !/^(How sure|Amount|Rule): /.test(x)) : n.decision === "NO_FREEZE" ? n.honest || [] : n.signs || [];
-    const freeze = d.freezes.find(f => f.account_id === n.account && f.status !== "RELEASED") || d.freezes.find(f => f.account_id === n.account);
+    // a masked account of another bank shares its short name with its neighbours, so its freeze is found by bank and amount instead
+    const mine = f => (n.reduced ? f.bank === n.bank && n.frozen > 0 && f.amount === n.frozen : f.account_id === n.account);
+    const freeze = d.freezes.find(f => mine(f) && f.status !== "RELEASED") || d.freezes.find(mine);
     return { n, s, state, text, sure, why, freeze, rejected: r.asked.filter(w => w.account === n.account && w.state === "REJECTED") };
   });
   if (!rows.length) return null;

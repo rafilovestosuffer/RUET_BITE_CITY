@@ -29,7 +29,9 @@ export function loginPage(app, kind, startDemo) {
     }, admin ? null : h("p", {}, "New at the fraud desk? ", h("a", { href: "#/register" }, "Ask for access")));
   const demoError = h("p", { class: "err", role: "alert" }), demo = key => startDemo(key).catch(e => { demoError.textContent = e.message; });
   fill(app, frame(h("nav", { class: "seg", "aria-label": "Who is signing in" }, h("a", { href: "#/login", "aria-current": admin ? null : "page" }, "Bank officer"), h("a", { href: "#/login/admin", "aria-current": admin ? "page" : null }, "Admin")), view,
-    h("div", { class: "trydemo" }, h("h2", {}, "Look around with demo data"), h("p", {}, "Fictional cases, no sign-in, and nothing reaches the live service."), h("div", { class: "row" }, btn("Open admin demo", () => demo("admin")), btn("Open bank demo", () => demo("NEON"))), demoError)));
+    // sign-in is the way to the real records; the fictional demo stays reachable, but cannot be mistaken for them
+    h("div", { class: "trydemo" }, h("p", {}, "No account? The same screens with fictional demo data, not the records of any run: ", h("button", { type: "button", class: "linkish", onclick: () => demo("admin") }, "admin demo"), ", ",
+      h("button", { type: "button", class: "linkish", onclick: () => demo("NEON") }, "bank demo"), "."), demoError)));
   email.focus();
 }
 

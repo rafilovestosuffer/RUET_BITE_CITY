@@ -40,7 +40,7 @@ Only in answer to an action: menus, dialogs, toasts, 140ms. Respect reduced moti
 Plain ES modules in `frontend/assets/js`, no build step, served by the backend. `core.js` session, API, refresh; `ui.js` components; `shell.js` frame; `cases.js` and `caseview.js` cases; `moneymap.js`, `charts.js`; `admin.js`, `portal.js`, `auth.js` pages; `app.js` router.
 
 ## Demo mode
-"Open admin demo" and "Open bank demo" on the sign-in page answer API calls from `frontend/assets/demo/data.json`, recorded from the real backend on fictional cases. Rebuild after an API change: `python tools/build_demo_data.py`. It uses a temporary SQLite database, never the real one.
+The links "admin demo" and "bank demo" under the sign-in form (kept small on purpose, so nobody mistakes demo data for the records of a run) answer API calls from `frontend/assets/demo/data.json`, recorded from the real backend on fictional cases. Rebuild after an API change: `python tools/build_demo_data.py`. It uses a temporary SQLite database, never the real one.
 
 ## Worked out in the browser, not stored by the service
 - Priority (high, medium, low): `PRIORITY_RULE` in `ui.js`. The API has no risk score or confidence.
