@@ -30,6 +30,11 @@ PRIVATE_REPLY = {
     "banglish": "Amra shudhu apnar nijer account er tothyo janate pari. Onno karo account theke churir report korte chaile transfer id pathan; "
                 "amra bebostha nebo, ar account er malik ke shorashori bank e jogajog korte bolun.",
 }
+THANKS_REPLY = {
+    "en": "Thank you for your message. We are glad we could help. Remember: your bank never asks for your PIN or a code by phone.",
+    "bn": "আপনার বার্তার জন্য ধন্যবাদ। সাহায্য করতে পেরে আমরা আনন্দিত। মনে রাখবেন, ব্যাংক কখনো ফোনে আপনার PIN বা কোড চায় না।",
+    "banglish": "Apnar message er jonno dhonnobad. Shahajjo korte pere amra khushi. Mone rakhben, bank kokhono phone e apnar PIN ba code chay na.",
+}
 NO_FREEZE_REPLY = {
     "en": "We checked your accounts and found no freeze on them, so there is nothing to release. If money is missing, send the transfer id.",
     "bn": "আপনার অ্যাকাউন্টগুলো দেখা হয়েছে, কোনো ফ্রিজ পাওয়া যায়নি। টাকা হারিয়ে থাকলে লেনদেনের আইডি পাঠান।",
@@ -243,8 +248,10 @@ async def on_message(run_key: str, m: dict) -> None:
         await city.reply(run_id, m["id"], answer)
         step(run_key, None, "Answered the question", answer[:400], reasons=why, evidence=used, message_id=m["id"], banks=[m["bank"]])
     else:
-        await city.reply(run_id, m["id"], SPAM_REPLY.get(lang, SPAM_REPLY["en"]))
-        step(run_key, None, "Replied without opening a case", "no request found in the message",
+        kind_words = intent == "OTHER" and not read.get("injection_attempt")     # thanks, greetings, feedback
+        texts = THANKS_REPLY if kind_words else SPAM_REPLY
+        await city.reply(run_id, m["id"], texts.get(lang, texts["en"]))
+        step(run_key, None, "Replied without opening a case", "a courteous message, no request" if kind_words else "no request found in the message",
              reasons=["Nothing to investigate, so no case is opened and no action is taken."], message_id=m["id"], banks=[m["bank"]])
     db.run("UPDATE messages SET handled=? WHERE run_key=? AND message_id=?", (handled, run_key, m["id"]))
     # the cost of reading a message belongs to the case that message ended up in

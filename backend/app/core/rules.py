@@ -53,6 +53,15 @@ def in_force(bank: str, city_date: str, run_key: str | None = None) -> list[dict
     return sorted(live, key=lambda d: (d["card"].get("doc_type") == "CIRCULAR", d["effective"]))
 
 
+def for_questions(bank: str, city_date: str, run_key: str | None = None) -> list[dict]:
+    """Documents for answering questions: those in force, plus announced ones not yet in force (a branch move, new hours).
+
+    Announced documents can inform a customer; they can never allow a freeze (only `in_force` feeds the freeze rules).
+    """
+    upcoming = [{**d, "upcoming": True} for d in _library(run_key) if d["issuer"] == bank and d["effective"] > city_date]
+    return in_force(bank, city_date, run_key) + upcoming
+
+
 @dataclass
 class Policy:
     bank: str
