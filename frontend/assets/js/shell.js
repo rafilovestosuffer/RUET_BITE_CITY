@@ -70,8 +70,8 @@ export function signOut() { session.clear(); location.hash = "#/login"; }
 export function shell(page, app, active, reroute, switchDemo) {
   const links = isAdmin() ? ADMIN_LINKS : PORTAL_LINKS, who = isAdmin() ? "Admin portal" : BANKS[session.user.bank_id] || "Bank portal";
   const home = links[0][0], show = key => { session.setRun(key); if (location.hash === home) reroute(); else location.hash = home; };
-  const runs = h("select", { "aria-label": "Run", onchange: e => { session.setRun(e.target.value); reroute(); } }, h("option", { value: "" }, "All runs")), live = h("span", { class: "live" }), news = h("div", { class: "runnews", role: "status", hidden: true });
-  // A run is named by what tells it apart for a person: live or not, when this service first heard of it, and its cases.
+  const runs = h("select", { "aria-label": "Run", onchange: e => { session.setRun(e.target.value); reroute(); } }, h("option", { value: "" }, "All runs")), news = h("div", { class: "runnews", role: "status", hidden: true });
+  // A run is named by what tells it apart for a person: live or not, and its cases.
   const label = r => [r.run_id, r.status === "RUNNING" ? "Live" : r.cases != null ? `${r.cases} ${r.cases === 1 ? "case" : "cases"}` : (r.status || "").toLowerCase()].filter(Boolean).join(" · ");
   const loadRuns = async () => {
     const list = await api("/runs").catch(() => null);
@@ -79,8 +79,6 @@ export function shell(page, app, active, reroute, switchDemo) {
     if (session.run && !list.some(r => r.run_key === session.run)) list.push({ run_key: session.run, run_id: session.run.split(":")[1] || session.run, status: "" });
     if (document.activeElement !== runs) fill(runs, ...list.map(r => h("option", { value: r.run_key, selected: r.run_key === session.run }, label(r))), h("option", { value: "", selected: !session.run }, "All runs"));
     const on = list.filter(r => r.status === "RUNNING");
-    fill(live, ...on.slice(0, 2).map(r => h("button", { type: "button", title: r.run_key === session.run ? "This run is shown" : "Show this run", "aria-pressed": r.run_key === session.run, onclick: () => show(r.run_key) }, h("i"), h("b", {}, `${r.run_id} live`),
-      r.city_now ? h("span", { class: "long" }, ` City time ${clock(r.city_now)},`) : null, Number.isFinite(Number(r.minutes_left)) ? ` ${Math.max(0, Math.round(r.minutes_left))} min left` : "")));
     // a reviewer reading an ended run is told when a new one starts, and decides whether to switch
     const fresh = session.run && !on.some(r => r.run_key === session.run) ? on.find(r => r.current !== false) : null;
     news.hidden = !fresh;
