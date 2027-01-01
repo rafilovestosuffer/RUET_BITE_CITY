@@ -169,7 +169,7 @@ def test_a_bank_that_is_down_gets_the_same_request_again_never_a_second_one():
     assert len(seen) == 3 and len(set(seen)) == 1         # the same idempotency key every time
     row = db.row("SELECT status, action_id, tries FROM actions WHERE run_key='t:R-2:1'")
     assert (row["status"], row["action_id"], row["tries"]) == ("SENT", "A-1", 2)
-    assert db.row("SELECT COUNT(*) AS c FROM failures WHERE run_key='t:R-2:1'")["c"] == 2   # both failures are on record
+    assert db.row("SELECT COUNT(*) AS c FROM failures WHERE run_key='t:R-2:1'")["c"] == 1   # one failure row per action, not one per attempt
 
 
 # ---- regressions for the independent review of 10:40 -------------------------------------------------
