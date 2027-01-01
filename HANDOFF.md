@@ -1,7 +1,18 @@
 # HANDOFF (updated 2027-01-01 10:58 Asia/Dhaka)
 
 ## Current focus
-Deploy (needs Rafi's Railway project), run test-3..test-8 clean at 9 s per city minute, polish both panels, final docs.
+**BLOCKER (found 12:02): the deployed service runs commit aed2dfe of 10:52.** Deployed at
+https://golden-hour-production-7913f8fe.up.railway.app (event API: that address + `/events`). GitHub shows a Railway
+deployment record for every push, but the last one that reached "success" is aed2dfe (10:56:59); all 35 later ones,
+starting with 1ff26a5 of 10:56:47, are still "in_progress". Nothing pushed since then is live (no fault-tolerance work, no
+review fixes, no Messages page). It is not a code problem we can see: on Python 3.12.13 the code compiles, imports, starts
+and passes 47 tests; Dockerfile, railway.json and requirements are unchanged since 09:52; the only schema change has its
+ALTER. To do in the Railway dashboard (teammate): Deployments tab, read the status and log of the newest entries; Settings
+-> Source: branch main, automatic deploys on, "Wait for CI" off; then deploy the latest commit and watch it go Active.
+Also there: `CITY_URL` is `http://localhost:12027`, which the container cannot reach, so the deployed service has never
+handled a run. Check from outside with `python tools/check_deployed.py https://golden-hour-production-7913f8fe.up.railway.app`
+(at 11:50: logins, portals, PostgreSQL and the event API's key check pass; the version checks fail).
+Then: run test-3..test-8 clean at 9 s per city minute, polish both panels, final docs.
 Plan: `C:\Users\Rafi\.claude\plans\c-users-rafi-downloads-byte-city-golden-transient-marshmallow.md`. Hard stop 16:00.
 
 ## Verified (records in the local Postgres, printed by `tools/run_problem.py <RUN> --report`)
